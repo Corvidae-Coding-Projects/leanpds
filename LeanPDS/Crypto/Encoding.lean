@@ -47,36 +47,43 @@ def base32LowerDecode (s : String) : Option ByteArray := do
 
 /-! ## ATProto Base32-Sortable (`234567abcdefghijklmnopqrstuvwxyz`) — TIDs -/
 
-private def base32SortChars : Array Char :=
-  "234567abcdefghijklmnopqrstuvwxyz".toList.toArray
+def base32SortDigitChar (d : Nat) : Char :=
+  if d < 6 then
+    Char.ofNat (50 + d)
+  else
+    Char.ofNat (97 + ((d - 6) % 26))
 
 def base32SortCharIdx (c : Char) : Option Nat :=
   if '2' ≤ c && c ≤ '7' then some (c.toNat - '2'.toNat)
   else if 'a' ≤ c && c ≤ 'z' then some (6 + (c.toNat - 'a'.toNat))
   else none
 
-def base32SortEncodeU64 (v : UInt64) : String := Id.run do
-  let mut arr : Array Char := Array.replicate 13 '2'
-  let mut cur := v
-  for i in [0:13] do
-    let idx := 12 - i
-    let digit := (cur &&& 0x1f).toNat
-    arr := arr.set! idx base32SortChars[digit]!
-    cur := cur >>> 5
-  return String.ofList arr.toList
+/-- Encode `n` into `k` big-endian Base32-sortable characters (lowest `5 * k` bits). -/
+def base32SortEncodeChars : Nat → Nat → List Char
+  | 0, _ => []
+  | k + 1, n =>
+    base32SortDigitChar ((n / (32 ^ k)) % 32) :: base32SortEncodeChars k (n % (32 ^ k))
 
-def base32SortDecodeU64 (s : String) : Option UInt64 := do
+/-- Decode a big-endian list of Base32-sortable characters with accumulator `acc`. -/
+def base32SortDecodeChars (acc : Nat) : List Char → Option Nat
+  | [] => some acc
+  | c :: cs =>
+    match base32SortCharIdx c with
+    | none => none
+    | some d => base32SortDecodeChars (acc * 32 + d) cs
+
+def base32SortEncodeU64 (v : UInt64) : String :=
+  String.ofList (base32SortEncodeChars 13 v.toNat)
+
+def base32SortDecodeU64 (s : String) : Option UInt64 :=
   let cs := s.toList
   if cs.length != 13 then none
-  -- Top character can only represent 4 bits (top bit of 64-bit TID must be 0 -> '2'..'j')
-  let first ← base32SortCharIdx cs.head!
-  if first > 15 then none
-  let mut acc : UInt64 := 0
-  for c in cs do
-    let d ← base32SortCharIdx c
-    acc := (acc <<< 5) ||| d.toUInt64
-  if (acc >>> 63) != 0 then none
-  some acc
+  else
+    match base32SortDecodeChars 0 cs with
+    | none => none
+    | some val =>
+      if val < (1 <<< 63) then some (UInt64.ofNat val)
+      else none
 
 /-! ## Base58btc (`123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz`) -/
 

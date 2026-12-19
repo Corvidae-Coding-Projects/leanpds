@@ -1,6 +1,7 @@
 import LeanPDS.Crypto.ByteUtils
 import LeanPDS.Crypto.Sha256
 import LeanPDS.Crypto.Encoding
+import LeanPDS.ATProto.Varint
 
 namespace LeanPDS.ATProto
 
@@ -50,28 +51,27 @@ def CID.fromByteList (bs : List UInt8) : Option (CidCodec × List UInt8) :=
     else none
   | _ => none
 
-/-- Decode a 36-byte binary CIDv1 from `ByteArray` at `off`, returning `(cid, nextOffset)`. -/
-def CID.decodeAt (ba : ByteArray) (off : Nat := 0) : Option (CID × Nat) := do
-  if off + 36 > ba.size then none
-  if ba.get! off != 0x01 then none
-  let codec ← CidCodec.fromByte (ba.get! (off + 1))
-  if ba.get! (off + 2) != 0x12 then none
-  if ba.get! (off + 3) != 0x20 then none
-  let digest := ba.extract (off + 4) (off + 36)
-  some (⟨codec, digest⟩, off + 36)
+/-- Decode a 36-byte binary CIDv1 from `ByteArray` at `off`, returning `(cid, nextOffset)`.
+    Directly executes the formally verified `CID.fromByteList` on a 36-byte window. -/
+def CID.decodeAt (ba : ByteArray) (off : Nat := 0) : Option (CID × Nat) :=
+  match CID.fromByteList (Varint.sliceToList ba off 36) with
+  | some (codec, digest) => some (⟨codec, ByteArray.mk digest.toArray⟩, off + 36)
+  | none => none
 
-def CID.fromBytes (ba : ByteArray) : Option CID := do
-  let (c, next) ← CID.decodeAt ba 0
-  if next != ba.size then none
-  some c
+def CID.fromBytes (ba : ByteArray) : Option CID :=
+  if ba.size != 36 then none
+  else (CID.decodeAt ba 0).map (·.1)
 
 /-- DAG-CBOR Tag 42 payload bytes (`0x00` multibase identity prefix + 36-byte binary CID). -/
 def CID.toTag42Bytes (c : CID) : ByteArray :=
   ByteArray.mk #[0x00] ++ c.toBytes
 
-def CID.fromTag42Bytes (ba : ByteArray) : Option CID := do
-  if ba.size != 37 || ba.get! 0 != 0x00 then none
-  CID.fromBytes (ba.extract 1 37)
+def CID.fromTag42Bytes (ba : ByteArray) : Option CID :=
+  if ba.size != 37 then none
+  else
+    match Varint.sliceToList ba 0 1 with
+    | [0x00] => (CID.decodeAt ba 1).map (·.1)
+    | _ => none
 
 /-- Canonical lowercase Base32 multibase string (`bafyrei...` or `bafkrei...`). -/
 def CID.toString (c : CID) : String :=

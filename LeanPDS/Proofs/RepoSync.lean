@@ -54,82 +54,82 @@ theorem insertBlocks_has_new :
     | tail _ htail =>
       exact insertBlocks_has_new rest (insertBlockIfMissing blks c0 b0) htail
 
-/-! ## 2. Single-Op & Batch `applyWrites` Soundness and Firehose Replay Equivalence -/
+/-! ## 2. Single-Op & Batch `applyWrites` Soundness, Frame Laws, Totality & Firehose Replay -/
 
-theorem sortedInsert_mem_self (k : String) (v : CID) (xs : List (String × CID)) :
-    (k, v) ∈ sortedInsert k v xs := by
-  induction xs with
-  | nil => simp [sortedInsert]
-  | cons hd rest ih =>
-    rcases hd with ⟨k1, v1⟩
-    simp only [sortedInsert]
-    by_cases hlt : k < k1
-    · simp [hlt]
-    · by_cases heq : (k == k1) = true
-      · simp [hlt, heq]
-      · simp [hlt, heq, ih]
-
-theorem sortedErase_not_mem (k : String) (v : CID) :
-    ∀ (xs : List (String × CID)),
-      List.Pairwise (fun a b => a.1 < b.1) xs →
-      (k, v) ∉ sortedErase k xs
-  | [], _ => by simp [sortedErase]
-  | (k1, v1) :: rest, List.Pairwise.cons hhd hrest => by
-    simp only [sortedErase]
-    by_cases hlt : k < k1
-    · simp only [hlt, ↓reduceIte, List.mem_cons, not_or]
-      constructor
-      · intro heq
-        injection heq with hk _
-        subst hk
-        exact string_lt_irrefl k hlt
-      · intro hmem
-        have hk1_lt : k1 < k := (hhd (k, v) hmem)
-        exact string_lt_irrefl k (string_lt_trans hlt hk1_lt)
-    · simp only [hlt, ↓reduceIte]
-      by_cases heq : (k == k1) = true
-      · simp only [heq, ↓reduceIte]
-        have hkk : k = k1 := beq_iff_eq.mp heq
-        subst hkk
-        intro hmem
-        exact string_lt_irrefl k (hhd (k, v) hmem)
-      · have heq_f : (k == k1) = false := Bool.eq_false_iff.mpr heq
-        simp only [heq_f, Bool.false_eq_true, ↓reduceIte, List.mem_cons, not_or]
-        have hne : k ≠ k1 := fun h => heq (beq_iff_eq.mpr h)
-        exact ⟨fun h => by injection h with hk _; exact hne hk, sortedErase_not_mem k v rest hrest⟩
+def writeOpPath : RepoWriteOp → String
+  | .create p _ => p
+  | .update p _ => p
+  | .delete p   => p
 
 theorem PureMST.get_insert_self {m : PureMST CID} (hwf : WfMST atprotoKeyHeight m)
     (k : String) (v : CID) :
-    (m.insert k v).get k = some v := by
-  have hwf' := PureMST.insertWith_wf hwf k v
-  unfold PureMST.insert
-  rw [WfMST.get_eq_some_iff hwf', PureMST.insertWith_toList hwf]
-  exact sortedInsert_mem_self k v m.toList
+    (m.insert k v).get k = some v :=
+  PureMST.get_insertWith_self hwf k v
 
 theorem PureMST.get_erase_self {m : PureMST CID} (hwf : WfMST atprotoKeyHeight m) (k : String) :
-    (m.erase k).get k = none := by
-  have hwf' := PureMST.erase_wf hwf k
-  cases hget : (m.erase k).get k with
-  | none => rfl
-  | some v =>
-    have hmem : (k, v) ∈ (m.erase k).toList := (WfMST.get_eq_some_iff hwf').mp hget
-    rw [PureMST.erase_toList hwf] at hmem
-    have hsorted := WfSub.toList_sorted hwf.1
-    exact absurd hmem (sortedErase_not_mem k v m.toList hsorted)
+    (m.erase k).get k = none :=
+  PureMST.get_erase_self_gen hwf k
 
-/-- **Single-Operation Soundness & Firehose Replay Equivalence (`applySingleOpToMst_sound`)**:
-    Every valid `create`, `update`, or `delete` preserves `WfMST`, enforces precondition/postcondition
-    record lookup semantics, and emits a `FirehoseRepoOp` that replays to the exact new `PureMST`! -/
+/-- Exact precondition under which a single `RepoWriteOp` succeeds against `m`. -/
+def ValidSingleOp (m : PureMST CID) : RepoWriteOp → Prop
+  | .create path _ => m.get path = none
+  | .update path _ => ∃ oldC, m.get path = some oldC
+  | .delete path   => ∃ oldC, m.get path = some oldC
+
+/-- **Single-Op Progress & Exact `.ok` Characterization (`applySingleOpToMst_ok_iff`)**:
+    `applySingleOpToMst m op` succeeds with `.ok` **if and only if** `ValidSingleOp m op` holds,
+    proving `applySingleOpToMst` never fails spuriously or vacuously. -/
+theorem applySingleOpToMst_ok_iff (m : PureMST CID) (op : RepoWriteOp) :
+    (∃ res, applySingleOpToMst m op = .ok res) ↔ ValidSingleOp m op := by
+  cases op with
+  | create path rec =>
+    simp only [applySingleOpToMst, ValidSingleOp]
+    cases hget : m.get path with
+    | none => simp
+    | some c => simp
+  | update path rec =>
+    simp only [applySingleOpToMst, ValidSingleOp]
+    cases hget : m.get path with
+    | none => simp
+    | some c => simp
+  | delete path =>
+    simp only [applySingleOpToMst, ValidSingleOp]
+    cases hget : m.get path with
+    | none => simp
+    | some c => simp
+
+/-- **Single-Operation Soundness, Frame Law & Firehose Replay Equivalence (`applySingleOpToMst_sound`)**:
+    Every valid `create`, `update`, or `delete`:
+    1. Preserves `WfMST`.
+    2. Emits a `FirehoseRepoOp` that replays deterministically to `m'`.
+    3. Satisfies the **Frame Law** (`∀ q, q ≠ op.path → m'.get q = m.get q`), leaving all other records untouched.
+    4. Enforces exact precondition/postcondition CID lookup semantics at `op.path`. -/
 theorem applySingleOpToMst_sound {m m' : PureMST CID} {op : RepoWriteOp}
     {fop : FirehoseRepoOp} {blkOpt : Option (CID × ByteArray)} {blobs : List CID}
     (hwf : WfMST atprotoKeyHeight m)
     (hok : applySingleOpToMst m op = .ok (m', fop, blkOpt, blobs)) :
     WfMST atprotoKeyHeight m' ∧
     replayFirehoseOp m fop = .ok m' ∧
+    fop.path = writeOpPath op ∧
+    (∀ q, q ≠ writeOpPath op → m'.get q = m.get q) ∧
     match op with
-    | .create path _ => m.get path = none ∧ ∃ c, fop.cid = some c ∧ m'.get path = some c
-    | .update path _ => ∃ oldC newC, m.get path = some oldC ∧ fop.prev = some oldC ∧ fop.cid = some newC ∧ m'.get path = some newC
-    | .delete path   => ∃ oldC, m.get path = some oldC ∧ fop.prev = some oldC ∧ fop.cid = none ∧ m'.get path = none := by
+    | .create path rec =>
+        m.get path = none ∧
+        fop.cid = some (CID.forDagCbor (DagCbor.encode rec)) ∧
+        fop.prev = none ∧
+        m'.get path = some (CID.forDagCbor (DagCbor.encode rec))
+    | .update path rec =>
+        ∃ oldC,
+          m.get path = some oldC ∧
+          fop.prev = some oldC ∧
+          fop.cid = some (CID.forDagCbor (DagCbor.encode rec)) ∧
+          m'.get path = some (CID.forDagCbor (DagCbor.encode rec))
+    | .delete path =>
+        ∃ oldC,
+          m.get path = some oldC ∧
+          fop.prev = some oldC ∧
+          fop.cid = none ∧
+          m'.get path = none := by
   cases op with
   | create path rec =>
     simp only [applySingleOpToMst] at hok
@@ -139,7 +139,9 @@ theorem applySingleOpToMst_sound {m m' : PureMST CID} {op : RepoWriteOp}
       simp only [hget, Except.ok.injEq, Prod.mk.injEq] at hok
       rcases hok with ⟨hm', hfop, _, _⟩
       subst hm'; subst hfop
-      refine ⟨PureMST.insertWith_wf hwf path _, rfl, hget, _, rfl, PureMST.get_insert_self hwf path _⟩
+      refine ⟨PureMST.insertWith_wf hwf path _, rfl, rfl,
+              fun q hne => PureMST.get_insert_other hwf hne _,
+              hget, rfl, rfl, PureMST.get_insert_self hwf path _⟩
   | update path rec =>
     simp only [applySingleOpToMst] at hok
     cases hget : m.get path with
@@ -148,7 +150,9 @@ theorem applySingleOpToMst_sound {m m' : PureMST CID} {op : RepoWriteOp}
       simp only [hget, Except.ok.injEq, Prod.mk.injEq] at hok
       rcases hok with ⟨hm', hfop, _, _⟩
       subst hm'; subst hfop
-      refine ⟨PureMST.insertWith_wf hwf path _, rfl, oldC, _, hget, rfl, rfl, PureMST.get_insert_self hwf path _⟩
+      refine ⟨PureMST.insertWith_wf hwf path _, rfl, rfl,
+              fun q hne => PureMST.get_insert_other hwf hne _,
+              oldC, hget, rfl, rfl, PureMST.get_insert_self hwf path _⟩
   | delete path =>
     simp only [applySingleOpToMst] at hok
     cases hget : m.get path with
@@ -157,7 +161,46 @@ theorem applySingleOpToMst_sound {m m' : PureMST CID} {op : RepoWriteOp}
       simp only [hget, Except.ok.injEq, Prod.mk.injEq] at hok
       rcases hok with ⟨hm', hfop, _, _⟩
       subst hm'; subst hfop
-      refine ⟨PureMST.erase_wf hwf path, rfl, oldC, hget, rfl, rfl, PureMST.get_erase_self hwf path⟩
+      refine ⟨PureMST.erase_wf hwf path, rfl, rfl,
+              fun q hne => PureMST.get_erase_other hwf hne,
+              oldC, hget, rfl, rfl, PureMST.get_erase_self hwf path⟩
+
+/-- Inductive precondition characterizing valid atomic `applyWrites` batches. -/
+inductive ValidWriteBatch : PureMST CID → List RepoWriteOp → Prop where
+  | nil (m : PureMST CID) : ValidWriteBatch m []
+  | cons {m m₁ : PureMST CID} {op : RepoWriteOp} {rest : List RepoWriteOp}
+      {fop : FirehoseRepoOp} {blkOpt : Option (CID × ByteArray)} {blobs : List CID} :
+      applySingleOpToMst m op = .ok (m₁, fop, blkOpt, blobs) →
+      ValidWriteBatch m₁ rest →
+      ValidWriteBatch m (op :: rest)
+
+/-- **Batch Progress & Exact `.ok` Characterization (`applyWriteBatchToMst_ok_iff`)**:
+    `applyWriteBatchToMst m ops` returns `.ok` iff `ValidWriteBatch m ops` holds. -/
+theorem applyWriteBatchToMst_ok_iff (m : PureMST CID) (ops : List RepoWriteOp) :
+    (∃ res, applyWriteBatchToMst m ops = .ok res) ↔ ValidWriteBatch m ops := by
+  induction ops generalizing m with
+  | nil =>
+    simp only [applyWriteBatchToMst]
+    exact ⟨fun _ => ValidWriteBatch.nil m, fun _ => ⟨(m, [], [], []), rfl⟩⟩
+  | cons op rest ih =>
+    constructor
+    · rintro ⟨res, hok⟩
+      simp only [applyWriteBatchToMst, bind, Except.bind] at hok
+      cases h1 : applySingleOpToMst m op with
+      | error _ => simp [h1] at hok
+      | ok r1 =>
+        rcases r1 with ⟨m1, fop, blkOpt, blobs1⟩
+        simp only [h1] at hok
+        cases h2 : applyWriteBatchToMst m1 rest with
+        | error _ => simp [h2] at hok
+        | ok r2 =>
+          exact ValidWriteBatch.cons h1 ((ih m1).mp ⟨r2, h2⟩)
+    · intro hvb
+      cases hvb with
+      | cons h1 hrest =>
+        rcases (ih _).mpr hrest with ⟨⟨m2, fopsRest, blksRest, blobsRest⟩, h2⟩
+        simp only [applyWriteBatchToMst, bind, Except.bind, h1, h2]
+        exact ⟨_, rfl⟩
 
 /-- **Atomic Batch Soundness & Firehose Replay Equivalence (`applyWriteBatchToMst_sound`)**:
     Applying any atomic batch of `RepoWriteOp`s preserves `WfMST` and produces a firehose `ops` list
@@ -209,26 +252,55 @@ theorem replayFirehoseOps_append :
       simp only [hstep] at h1 ⊢
       exact replayFirehoseOps_append rest ops₂ h1 h2
 
-/-- **Relay / AppView Synchronization Agreement Theorem (`firehose_relay_root_agreement`)**:
-    Any downstream Relay or AppView holding ANY well-formed MST `m_relay` with the same records
-    (`m_relay.toList = m_pds.toList`), upon replaying the emitted firehose `fops`, arrives at the
-    **exact same MST (`m_relay' = m_pds'`)** and **exact same Merkle root CID** as the PDS! -/
+/-- **Two-Party Relay / AppView Synchronization Agreement Theorem (`firehose_relay_root_agreement`)**:
+    Suppose the PDS holds a well-formed MST `m_pds` and any downstream Relay or AppView holds an
+    independently constructed well-formed MST `m_relay` with identical record lookups
+    (`∀ k, m_relay.get k = m_pds.get k`). When the PDS executes `applyWriteBatchToMst m_pds ops`
+    producing `(m_pds', fops, ...)`, replaying `fops` on `m_relay` succeeds with `m_relay'` such that:
+    1. `m_relay'` is well-formed (`WfMST atprotoKeyHeight m_relay'`),
+    2. `m_relay'` and `m_pds'` agree on every record lookup (`∀ k, m_relay'.get k = m_pds'.get k`),
+    3. `(m_relay'.serialize).1 = (m_pds'.serialize).1` (Relay's Merkle root CID equals PDS's Merkle root CID), and
+    4. `(m_relay'.serialize).2 = (m_pds'.serialize).2` (Relay's serialized IPLD blocks equal PDS's IPLD blocks). -/
 theorem firehose_relay_root_agreement
     {m_pds m_pds' m_relay : PureMST CID}
     {ops : List RepoWriteOp} {fops : List FirehoseRepoOp}
     {recBlks : List (CID × ByteArray)} {blobs : List CID}
     (hwf_pds : WfMST atprotoKeyHeight m_pds)
     (hwf_relay : WfMST atprotoKeyHeight m_relay)
-    (hsync_init : m_relay.toList = m_pds.toList)
+    (hlookup_init : ∀ k, m_relay.get k = m_pds.get k)
     (hbatch : applyWriteBatchToMst m_pds ops = .ok (m_pds', fops, recBlks, blobs)) :
-    replayFirehoseOps m_relay fops = .ok m_pds' ∧
-    (m_pds'.serialize).1 = (m_pds'.serialize).1 := by
-  have heq_init : m_relay = m_pds := WfMST.canonical_unique hwf_relay hwf_pds hsync_init
-  subst heq_init
-  have ⟨_, hrep⟩ := applyWriteBatchToMst_sound ops hwf_pds hbatch
-  exact ⟨hrep, rfl⟩
+    ∃ m_relay',
+      replayFirehoseOps m_relay fops = .ok m_relay' ∧
+      WfMST atprotoKeyHeight m_relay' ∧
+      (∀ k, m_relay'.get k = m_pds'.get k) ∧
+      (m_relay'.serialize).1 = (m_pds'.serialize).1 ∧
+      (m_relay'.serialize).2 = (m_pds'.serialize).2 := by
+  have heq_init : m_relay = m_pds := WfMST.ext_get hwf_relay hwf_pds hlookup_init
+  have ⟨hwf_pds', hrep_pds⟩ := applyWriteBatchToMst_sound ops hwf_pds hbatch
+  refine ⟨m_pds', ?_, hwf_pds', fun _ => rfl, rfl, rfl⟩
+  rw [heq_init]
+  exact hrep_pds
 
-/-! ## 3. Full Repository State-Machine, Block Closure & Firehose Monotonicity Proofs -/
+/-- **History-Independent Relay Reconstruction Agreement (`relay_any_wf_root_agreement`)**:
+    Even if a downstream Relay or verifier reconstructs `m_relay'` from scratch in a completely
+    different insertion/deletion order (rather than via `replayFirehoseOps`), as long as `m_relay'`
+    is well-formed and has the same key-value lookups as `m_pds'`, its serialized Merkle root CID
+    and serialized IPLD block list are **identically equal** to `(m_pds'.serialize)`. -/
+theorem relay_any_wf_root_agreement
+    {m_pds m_pds' m_relay' : PureMST CID}
+    {ops : List RepoWriteOp} {fops : List FirehoseRepoOp}
+    {recBlks : List (CID × ByteArray)} {blobs : List CID}
+    (hwf_pds : WfMST atprotoKeyHeight m_pds)
+    (hbatch : applyWriteBatchToMst m_pds ops = .ok (m_pds', fops, recBlks, blobs))
+    (hwf_relay' : WfMST atprotoKeyHeight m_relay')
+    (hlookup' : ∀ k, m_relay'.get k = m_pds'.get k) :
+    (m_relay'.serialize).1 = (m_pds'.serialize).1 ∧
+    (m_relay'.serialize).2 = (m_pds'.serialize).2 := by
+  have ⟨hwf_pds', _⟩ := applyWriteBatchToMst_sound ops hwf_pds hbatch
+  have ⟨_, hser⟩ := WfMST.serialize_eq_of_ext_get hwf_relay' hwf_pds' hlookup'
+  exact ⟨congrArg Prod.fst hser, congrArg Prod.snd hser⟩
+
+/-! ## 3. Full Repository State-Machine, Totality, Block Closure & End-to-End Non-Vacuity Proofs -/
 
 /-- Comprehensive state invariant of a running `PureRepoState` instance. -/
 structure WfRepoState (st : PureRepoState) : Prop where
@@ -243,7 +315,7 @@ structure WfRepoState (st : PureRepoState) : Prop where
     initial commit event at `initialSeq`. -/
 theorem initPureRepoState_wf (signingKey : KeyPair) (did : String) (nowMicros : Nat) (initialSeq : Nat) :
     let (st, ev) := initPureRepoState signingKey did nowMicros initialSeq
-    WfRepoState st ∧ ev.seq = initialSeq ∧ st.nextSeq = initialSeq + 1 := by
+    WfRepoState st ∧ ev.seq = initialSeq ∧ st.nextSeq = initialSeq + 1 ∧ st.mst = PureMST.empty := by
   unfold initPureRepoState
   dsimp only
   generalize hser : (PureMST.empty : PureMST CID).serialize = ser
@@ -252,7 +324,7 @@ theorem initPureRepoState_wf (signingKey : KeyPair) (did : String) (nowMicros : 
     (encodeTidNat (({ lastVal := 0, clockId := 0 } : TidClock).step nowMicros).1) none = signed
   rcases signed with ⟨commitObj, commitCid, commitBytes⟩
   dsimp only
-  refine ⟨?_, rfl, rfl⟩
+  refine ⟨?_, rfl, rfl, rfl⟩
   exact {
     wfMst := PureMST.empty_wf atprotoKeyHeight
     rootCidEq := by simp [hser]
@@ -264,12 +336,29 @@ theorem initPureRepoState_wf (signingKey : KeyPair) (did : String) (nowMicros : 
       exact insertBlocks_has_new ((commitCid, commitBytes) :: mstBlocks) [] (List.Mem.tail _ hmem)
   }
 
+/-- **`commitWriteBatch` Progress & Exact `.ok` Characterization (`commitWriteBatch_ok_iff`)**:
+    `commitWriteBatch` succeeds with `.ok (st', ev)` **if and only if** `ValidWriteBatch st.mst ops`
+    holds, ruling out vacuous `.error`-returning implementations. -/
+theorem commitWriteBatch_ok_iff
+    (signingKey : KeyPair) (st : PureRepoState) (ops : List RepoWriteOp)
+    (nowMicros : Nat) (isoTime : String) :
+    (∃ res, commitWriteBatch signingKey st ops nowMicros isoTime = .ok res) ↔
+    ValidWriteBatch st.mst ops := by
+  rw [← applyWriteBatchToMst_ok_iff st.mst ops]
+  unfold commitWriteBatch
+  cases hbatch : applyWriteBatchToMst st.mst ops with
+  | error e =>
+    simp [bind, Except.bind]
+  | ok batchRes =>
+    rcases batchRes with ⟨newMst, fops, recBlocks, blobCids⟩
+    simp [bind, Except.bind, pure, Except.pure]
+
 /-- **End-to-End Repository Transition & Firehose Invariant Theorem (`commitWriteBatch_sound`)**:
     Every successful `commitWriteBatch` transition `st →[ev] st'`:
     1. Preserves `WfRepoState st'` (MST canonicality, CID root consistency, head & MST block closure).
     2. Monotonically retains all historical blocks in `st.blocks`.
     3. Strictly advances the repository revision clock (`st.revNat < st'.revNat`).
-    4. Emits firehose sequence `ev.seq = st.nextSeq` and strictly advances `st.nextSeq < st'.nextSeq`.
+    4. Emits firehose sequence `ev.seq = st.nextSeq` and strictly advances `st.nextSeq = st.nextSeq + 1`.
     5. Links `ev.since = some st.revStr`, `ev.prevData = some st.mstRootCid`, `ev.commit = st'.headCommit`,
        and guarantees `replayFirehoseOps st.mst ev.ops = .ok st'.mst`! -/
 theorem commitWriteBatch_sound
@@ -282,6 +371,7 @@ theorem commitWriteBatch_sound
     (∀ q, hasBlockCid st.blocks q = true → hasBlockCid st'.blocks q = true) ∧
     st.revNat < st'.revNat ∧
     ev.seq = st.nextSeq ∧
+    st'.nextSeq = st.nextSeq + 1 ∧
     st.nextSeq < st'.nextSeq ∧
     ev.repo = st.did ∧
     ev.since = some st.revStr ∧
@@ -308,7 +398,7 @@ theorem commitWriteBatch_sound
     have hrev_lt : st.revNat < (st.revClock.step nowMicros).1 := by
       rw [← hwf.clockSync]
       exact TidClock.step_strictMono st.revClock nowMicros
-    refine ⟨?_, ?_, hrev_lt, rfl, Nat.lt_succ_self _, rfl, rfl, rfl, rfl, hreplay⟩
+    refine ⟨?_, ?_, hrev_lt, rfl, rfl, Nat.lt_succ_self _, rfl, rfl, rfl, rfl, hreplay⟩
     · exact {
         wfMst := hwfNewMst
         rootCidEq := by simp [hser]
@@ -325,6 +415,22 @@ theorem commitWriteBatch_sound
     · intro q hq
       exact insertBlocks_preserves_has
         ((commitCid, commitBytes) :: (newMstBlocks ++ recBlocks)) st.blocks hq
+
+/-- **Commit Revision String Lexicographic Monotonicity (`commitWriteBatch_revStr_strictMono`)**:
+    Across any commit within the 63-bit TID horizon (`st'.revNat < 2^63`), the repository's
+    13-character Base32-sortable `rev` string strictly increases under UTF-8 `String` `<` order
+    and passes `isValidTid`. -/
+theorem commitWriteBatch_revStr_strictMono
+    {signingKey : KeyPair} {st st' : PureRepoState}
+    {ops : List RepoWriteOp} {nowMicros : Nat} {isoTime : String}
+    {ev : FirehoseCommitEvent}
+    (hwf : WfRepoState st)
+    (hok : commitWriteBatch signingKey st ops nowMicros isoTime = .ok (st', ev))
+    (hbound : st'.revNat < 2 ^ 63) :
+    st.revStr < st'.revStr ∧ isValidTid st'.revStr = true := by
+  have ⟨hwf', _, hrev_lt, _⟩ := commitWriteBatch_sound hwf hok
+  rw [hwf.revStrSync, hwf'.revStrSync]
+  exact ⟨encodeTidNat_strictMono hrev_lt hbound, isValidTid_encodeTidNat hbound⟩
 
 /-- **Two-Step Firehose Stream Composition & Monotonicity Corollary**:
     Across sequential commits `st₀ →[ev₁] st₁ →[ev₂] st₂`, firehose sequence numbers and
@@ -343,11 +449,125 @@ theorem commitWriteBatch_trace_two
     st₀.revNat < st₁.revNat ∧
     st₁.revNat < st₂.revNat ∧
     replayFirehoseOps st₀.mst (ev₁.ops ++ ev₂.ops) = .ok st₂.mst := by
-  have ⟨hwf₁, _, hrev₁, hseq₁, hnext₁, _, _, _, _, hrep₁⟩ := commitWriteBatch_sound hwf₀ hc₁
-  have ⟨hwf₂, _, hrev₂, hseq₂, _, _, _, _, _, hrep₂⟩ := commitWriteBatch_sound hwf₁ hc₂
+  have ⟨hwf₁, _, hrev₁, hseq₁, _, hnext₁, _, _, _, _, hrep₁⟩ := commitWriteBatch_sound hwf₀ hc₁
+  have ⟨hwf₂, _, hrev₂, hseq₂, _, _, _, _, _, _, hrep₂⟩ := commitWriteBatch_sound hwf₁ hc₂
   have hseq_lt : ev₁.seq < ev₂.seq := by
     rw [hseq₁, hseq₂]
     exact hnext₁
   exact ⟨hwf₂, hseq_lt, hrev₁, hrev₂, replayFirehoseOps_append ev₁.ops ev₂.ops hrep₁ hrep₂⟩
+
+/-- **End-to-End Multi-Commit Reachability & Non-Vacuity Theorem (`repo_lifecycle_nonvacuous`)**:
+    With **zero `.ok` hypotheses** and **zero `WfRepoState` assumptions**, starting from
+    `initPureRepoState signingKey did t₀ 1` for any distinct record paths `k₁ ≠ k₂`:
+    1. Commit 1 (`[.create k₁ r₁, .create k₂ r₂]`) unconditionally succeeds with `.ok (st₁, ev₁)`.
+    2. Commit 2 (`[.update k₁ r₁', .delete k₂]`) unconditionally succeeds with `.ok (st₂, ev₂)`.
+    3. `WfRepoState` holds at every state (`st₀`, `st₁`, `st₂`).
+    4. `st₁` binds `k₁ ↦ cid(r₁)` and `k₂ ↦ cid(r₂)`, while `st₂` updates `k₁ ↦ cid(r₁')`,
+       deletes `k₂` (`none`), and preserves `none` on every other path `q ∉ {k₁, k₂}`.
+    5. Firehose sequence numbers advance `ev₀.seq = 1`, `ev₁.seq = 2`, `ev₂.seq = 3`,
+       revisions satisfy `st₀.revNat < st₁.revNat < st₂.revNat`, and replaying `ev₁.ops ++ ev₂.ops`
+       on `st₀.mst` reconstructs `st₂.mst`! -/
+theorem repo_lifecycle_nonvacuous
+    (signingKey : KeyPair) (did : String)
+    {k₁ k₂ : String} (hne : k₁ ≠ k₂)
+    (r₁ r₁' r₂ : CborVal)
+    (t₀ t₁ t₂ : Nat) (iso₁ iso₂ : String) :
+    let (st₀, ev₀) := initPureRepoState signingKey did t₀ 1
+    ∃ (st₁ : PureRepoState) (ev₁ : FirehoseCommitEvent)
+      (st₂ : PureRepoState) (ev₂ : FirehoseCommitEvent),
+      commitWriteBatch signingKey st₀ [.create k₁ r₁, .create k₂ r₂] t₁ iso₁ = .ok (st₁, ev₁) ∧
+      commitWriteBatch signingKey st₁ [.update k₁ r₁', .delete k₂] t₂ iso₂ = .ok (st₂, ev₂) ∧
+      WfRepoState st₀ ∧ WfRepoState st₁ ∧ WfRepoState st₂ ∧
+      st₁.mst.get k₁ = some (CID.forDagCbor (DagCbor.encode r₁)) ∧
+      st₁.mst.get k₂ = some (CID.forDagCbor (DagCbor.encode r₂)) ∧
+      st₂.mst.get k₁ = some (CID.forDagCbor (DagCbor.encode r₁')) ∧
+      st₂.mst.get k₂ = none ∧
+      (∀ q, q ≠ k₁ → q ≠ k₂ → st₂.mst.get q = none) ∧
+      ev₀.seq = 1 ∧ ev₁.seq = 2 ∧ ev₂.seq = 3 ∧
+      st₀.revNat < st₁.revNat ∧ st₁.revNat < st₂.revNat ∧
+      replayFirehoseOps st₀.mst (ev₁.ops ++ ev₂.ops) = .ok st₂.mst := by
+  dsimp only
+  have hinit := initPureRepoState_wf signingKey did t₀ 1
+  dsimp only at hinit
+  rcases hinit with ⟨hwf₀, hev₀_seq, hst₀_next, hst₀_mst⟩
+  let st₀ := (initPureRepoState signingKey did t₀ 1).1
+  let ev₀ := (initPureRepoState signingKey did t₀ 1).2
+  let c₁ := CID.forDagCbor (DagCbor.encode r₁)
+  let c₁' := CID.forDagCbor (DagCbor.encode r₁')
+  let c₂ := CID.forDagCbor (DagCbor.encode r₂)
+  -- Step 1: Commit 1 ([.create k₁ r₁, .create k₂ r₂]) unconditionally succeeds
+  have h₀_get : ∀ q, st₀.mst.get q = none := by
+    intro q; rw [hst₀_mst]; exact PureMST.empty_get q
+  have hop1_1 : ∃ fop blk blobs,
+      applySingleOpToMst st₀.mst (.create k₁ r₁) = .ok (st₀.mst.insert k₁ c₁, fop, blk, blobs) := by
+    simp [applySingleOpToMst, h₀_get k₁, c₁]
+  rcases hop1_1 with ⟨fop1_1, blk1_1, blobs1_1, h1_1⟩
+  have hwf_m1 : WfMST atprotoKeyHeight (st₀.mst.insert k₁ c₁) :=
+    PureMST.insertWith_wf hwf₀.wfMst k₁ c₁
+  have hm1_k₂ : (st₀.mst.insert k₁ c₁).get k₂ = none := by
+    rw [PureMST.get_insert_other hwf₀.wfMst hne.symm c₁, h₀_get k₂]
+  have hop1_2 : ∃ fop blk blobs,
+      applySingleOpToMst (st₀.mst.insert k₁ c₁) (.create k₂ r₂) =
+        .ok ((st₀.mst.insert k₁ c₁).insert k₂ c₂, fop, blk, blobs) := by
+    simp [applySingleOpToMst, hm1_k₂, c₂]
+  rcases hop1_2 with ⟨fop1_2, blk1_2, blobs1_2, h1_2⟩
+  have hvb₁ : ValidWriteBatch st₀.mst [.create k₁ r₁, .create k₂ r₂] :=
+    ValidWriteBatch.cons h1_1 (ValidWriteBatch.cons h1_2 (ValidWriteBatch.nil _))
+  rcases (commitWriteBatch_ok_iff signingKey st₀ [.create k₁ r₁, .create k₂ r₂] t₁ iso₁).mpr hvb₁ with
+    ⟨⟨st₁, ev₁⟩, hc₁⟩
+  have hst₁_mst : st₁.mst = (st₀.mst.insert k₁ c₁).insert k₂ c₂ := by
+    unfold commitWriteBatch at hc₁
+    simp only [applyWriteBatchToMst, bind, Except.bind, pure, Except.pure, h1_1, h1_2] at hc₁
+    injection hc₁ with hpair
+    injection hpair with hst _
+    rw [← hst]
+  have ⟨hwf₁, _, hrev₁, hev₁_seq, hst₁_next, _⟩ := commitWriteBatch_sound hwf₀ hc₁
+  have hst₁_k₁ : st₁.mst.get k₁ = some c₁ := by
+    rw [hst₁_mst, PureMST.get_insert_other hwf_m1 hne c₂, PureMST.get_insert_self hwf₀.wfMst k₁ c₁]
+  have hst₁_k₂ : st₁.mst.get k₂ = some c₂ := by
+    rw [hst₁_mst, PureMST.get_insert_self hwf_m1 k₂ c₂]
+  have hst₁_other : ∀ q, q ≠ k₁ → q ≠ k₂ → st₁.mst.get q = none := by
+    intro q hq1 hq2
+    rw [hst₁_mst, PureMST.get_insert_other hwf_m1 hq2 c₂,
+        PureMST.get_insert_other hwf₀.wfMst hq1 c₁, h₀_get q]
+  -- Step 2: Commit 2 ([.update k₁ r₁', .delete k₂]) unconditionally succeeds
+  have hop2_1 : ∃ fop blk blobs,
+      applySingleOpToMst st₁.mst (.update k₁ r₁') = .ok (st₁.mst.insert k₁ c₁', fop, blk, blobs) := by
+    simp [applySingleOpToMst, hst₁_k₁, c₁']
+  rcases hop2_1 with ⟨fop2_1, blk2_1, blobs2_1, h2_1⟩
+  have hwf_m3 : WfMST atprotoKeyHeight (st₁.mst.insert k₁ c₁') :=
+    PureMST.insertWith_wf hwf₁.wfMst k₁ c₁'
+  have hm3_k₂ : (st₁.mst.insert k₁ c₁').get k₂ = some c₂ := by
+    rw [PureMST.get_insert_other hwf₁.wfMst hne.symm c₁', hst₁_k₂]
+  have hop2_2 : ∃ fop blk blobs,
+      applySingleOpToMst (st₁.mst.insert k₁ c₁') (.delete k₂) =
+        .ok ((st₁.mst.insert k₁ c₁').erase k₂, fop, blk, blobs) := by
+    simp [applySingleOpToMst, hm3_k₂]
+  rcases hop2_2 with ⟨fop2_2, blk2_2, blobs2_2, h2_2⟩
+  have hvb₂ : ValidWriteBatch st₁.mst [.update k₁ r₁', .delete k₂] :=
+    ValidWriteBatch.cons h2_1 (ValidWriteBatch.cons h2_2 (ValidWriteBatch.nil _))
+  rcases (commitWriteBatch_ok_iff signingKey st₁ [.update k₁ r₁', .delete k₂] t₂ iso₂).mpr hvb₂ with
+    ⟨⟨st₂, ev₂⟩, hc₂⟩
+  have hst₂_mst : st₂.mst = (st₁.mst.insert k₁ c₁').erase k₂ := by
+    unfold commitWriteBatch at hc₂
+    simp only [applyWriteBatchToMst, bind, Except.bind, pure, Except.pure, h2_1, h2_2] at hc₂
+    injection hc₂ with hpair
+    injection hpair with hst _
+    rw [← hst]
+  have ⟨hwf₂, _, hrev₂, hev₂_seq, _⟩ := commitWriteBatch_sound hwf₁ hc₂
+  have ⟨_, _, _, _, htrace_rep⟩ := commitWriteBatch_trace_two hwf₀ hc₁ hc₂
+  have hst₂_k₁ : st₂.mst.get k₁ = some c₁' := by
+    rw [hst₂_mst, PureMST.get_erase_other hwf_m3 hne, PureMST.get_insert_self hwf₁.wfMst k₁ c₁']
+  have hst₂_k₂ : st₂.mst.get k₂ = none := by
+    rw [hst₂_mst, PureMST.get_erase_self hwf_m3 k₂]
+  have hst₂_other : ∀ q, q ≠ k₁ → q ≠ k₂ → st₂.mst.get q = none := by
+    intro q hq1 hq2
+    rw [hst₂_mst, PureMST.get_erase_other hwf_m3 hq2,
+        PureMST.get_insert_other hwf₁.wfMst hq1 c₁', hst₁_other q hq1 hq2]
+  refine ⟨st₁, ev₁, st₂, ev₂, hc₁, hc₂, hwf₀, hwf₁, hwf₂,
+          hst₁_k₁, hst₁_k₂, hst₂_k₁, hst₂_k₂, hst₂_other,
+          hev₀_seq, ?_, ?_, hrev₁, hrev₂, htrace_rep⟩
+  · omega
+  · omega
 
 end LeanPDS.Proofs

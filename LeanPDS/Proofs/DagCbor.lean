@@ -399,4 +399,179 @@ theorem insertCanonicalEntry_comm {k₁ k₂ : String} (hne : k₁ ≠ k₂) (v�
         have h2_eq : (k₂ == k) = false := beq_eq_false_iff_ne.mpr (dagCborKeyLt_ne h2_gt).symm
         simp [insertCanonicalEntry, h1_lt_f, h1_eq, h2_lt_f, h2_eq, ih]
 
+/-! ## 3. Map Lookup Preservation, Canonical Map Extensionality & Order Non-Vacuity Proofs -/
+
+@[simp] private theorem lookup_map_nil (q : String) :
+    (CborVal.map []).lookup q = none := rfl
+
+private theorem lookup_map_cons (k : String) (v : CborVal) (rest : List (String × CborVal)) (q : String) :
+    (CborVal.map ((k, v) :: rest)).lookup q =
+      if k == q then some v else (CborVal.map rest).lookup q := by
+  unfold CborVal.lookup
+  dsimp only [List.find?]
+  by_cases h : (k == q) = true
+  · simp [h]
+  · have hf : (k == q) = false := Bool.eq_false_iff.mpr h
+    simp [hf]
+
+/-- `insertCanonicalEntry k v kvs` always binds `k` to `some v` regardless of whether `kvs` is sorted. -/
+theorem lookup_insertCanonicalEntry_self (k : String) (v : CborVal)
+    (kvs : List (String × CborVal)) :
+    (CborVal.map (insertCanonicalEntry k v kvs)).lookup k = some v := by
+  induction kvs with
+  | nil =>
+    simp [insertCanonicalEntry, lookup_map_cons]
+  | cons hd rest ih =>
+    rcases hd with ⟨k', v'⟩
+    simp only [insertCanonicalEntry]
+    by_cases hlt : dagCborKeyLt k k' = true
+    · simp [hlt, lookup_map_cons]
+    · have hlt_f : dagCborKeyLt k k' = false := Bool.eq_false_iff.mpr hlt
+      simp only [hlt_f, Bool.false_eq_true, ↓reduceIte]
+      by_cases heq : (k == k') = true
+      · simp [heq, lookup_map_cons]
+      · have heq_f : (k == k') = false := Bool.eq_false_iff.mpr heq
+        have hne' : (k' == k) = false :=
+          beq_eq_false_iff_ne.mpr (fun h => heq (beq_iff_eq.mpr h.symm))
+        simp [heq_f, lookup_map_cons, hne', ih]
+
+/-- **Frame Law for `insertCanonicalEntry`**:
+    Inserting `(k, v)` leaves the lookup of every other key `q ≠ k` unchanged, even on unsorted maps. -/
+theorem lookup_insertCanonicalEntry_other {k q : String} (hne : q ≠ k) (v : CborVal)
+    (kvs : List (String × CborVal)) :
+    (CborVal.map (insertCanonicalEntry k v kvs)).lookup q = (CborVal.map kvs).lookup q := by
+  have hkq : (k == q) = false := beq_eq_false_iff_ne.mpr hne.symm
+  induction kvs with
+  | nil =>
+    simp [insertCanonicalEntry, lookup_map_cons, hkq]
+  | cons hd rest ih =>
+    rcases hd with ⟨k', v'⟩
+    simp only [insertCanonicalEntry]
+    by_cases hlt : dagCborKeyLt k k' = true
+    · simp [hlt, lookup_map_cons, hkq]
+    · have hlt_f : dagCborKeyLt k k' = false := Bool.eq_false_iff.mpr hlt
+      simp only [hlt_f, Bool.false_eq_true, ↓reduceIte]
+      by_cases heq : (k == k') = true
+      · have hkk' : k = k' := beq_iff_eq.mp heq
+        subst hkk'
+        simp [lookup_map_cons, hkq]
+      · have heq_f : (k == k') = false := Bool.eq_false_iff.mpr heq
+        simp only [heq_f, Bool.false_eq_true, ↓reduceIte, lookup_map_cons]
+        by_cases hkp : (k' == q) = true
+        · simp [hkp]
+        · have hkp_f : (k' == q) = false := Bool.eq_false_iff.mpr hkp
+          simp [hkp_f, ih]
+
+/-- **Unconditional Map Lookup Preservation (`CborVal.lookup_canonicalize_map`)**:
+    For *every* map `kvs` (sorted or unsorted), `canonicalize (.map kvs)` preserves the exact
+    lookup semantics of every key `q` (`((.map kvs).lookup q).map canonicalize`), guaranteeing
+    that `canonicalize` never drops, fabricates, or misbinds entries. -/
+theorem CborVal.lookup_canonicalize_map (kvs : List (String × CborVal)) (q : String) :
+    (canonicalize (.map kvs)).lookup q = ((CborVal.map kvs).lookup q).map canonicalize := by
+  induction kvs with
+  | nil => rfl
+  | cons hd rest ih =>
+    rcases hd with ⟨k, v⟩
+    change (CborVal.map (insertCanonicalEntry k (canonicalize v) (canonicalize.encodeMapCanon rest))).lookup q =
+      ((CborVal.map ((k, v) :: rest)).lookup q).map canonicalize
+    by_cases hqk : q = k
+    · subst hqk
+      rw [lookup_insertCanonicalEntry_self, lookup_map_cons]
+      simp
+    · have hkq : (k == q) = false := beq_eq_false_iff_ne.mpr (fun h => hqk h.symm)
+      rw [lookup_insertCanonicalEntry_other hqk, lookup_map_cons]
+      simp only [hkq, Bool.false_eq_true, ↓reduceIte]
+      exact ih
+
+private theorem lookup_none_of_all_gt {q : String} :
+    ∀ (kvs : List (String × CborVal)),
+      (∀ p ∈ kvs, dagCborKeyLt q p.1 = true) →
+      (CborVal.map kvs).lookup q = none
+  | [], _ => rfl
+  | (k, v) :: rest, hall => by
+    have hlt : dagCborKeyLt q k = true := hall (k, v) (List.Mem.head _)
+    have hkq : (k == q) = false := beq_eq_false_iff_ne.mpr (dagCborKeyLt_ne hlt).symm
+    rw [lookup_map_cons]
+    simp only [hkq, Bool.false_eq_true, ↓reduceIte]
+    exact lookup_none_of_all_gt rest (fun p hp => hall p (List.Mem.tail _ hp))
+
+/-- **Canonical Map Lookup Extensionality (`sorted_map_ext_lookup`)**:
+    Two strictly sorted DAG-CBOR maps with identical key lookups are structurally equal. -/
+theorem sorted_map_ext_lookup :
+    ∀ {xs ys : List (String × CborVal)},
+      List.Pairwise (fun p q => dagCborKeyLt p.1 q.1 = true) xs →
+      List.Pairwise (fun p q => dagCborKeyLt p.1 q.1 = true) ys →
+      (∀ q, (CborVal.map xs).lookup q = (CborVal.map ys).lookup q) →
+      xs = ys
+  | [], [], _, _, _ => rfl
+  | [], (ky, vy) :: ys', _, _, h => by
+    have hky := h ky
+    rw [lookup_map_nil, lookup_map_cons] at hky
+    simp at hky
+  | (kx, vx) :: xs', [], _, _, h => by
+    have hkx := h kx
+    rw [lookup_map_cons, lookup_map_nil] at hkx
+    simp at hkx
+  | (kx, vx) :: xs', (ky, vy) :: ys', List.Pairwise.cons hx_hd hx_tl, List.Pairwise.cons hy_hd hy_tl, h => by
+    rcases dagCborKeyLt_trichotomy kx ky with hlt | heq | hgt
+    · have hnone : (CborVal.map ((ky, vy) :: ys')).lookup kx = none := by
+        apply lookup_none_of_all_gt
+        intro p hp
+        rcases List.mem_cons.mp hp with rfl | hmem
+        · exact hlt
+        · exact dagCborKeyLt_trans kx ky p.1 hlt (hy_hd p hmem)
+      have hkx := h kx
+      rw [lookup_map_cons, hnone] at hkx
+      simp at hkx
+    · subst heq
+      have hkx := h kx
+      simp only [lookup_map_cons, beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hkx
+      subst hkx
+      congr 1
+      apply sorted_map_ext_lookup hx_tl hy_tl
+      intro q
+      by_cases hq : q = kx
+      · subst hq
+        rw [lookup_none_of_all_gt xs' hx_hd, lookup_none_of_all_gt ys' hy_hd]
+      · have hkq : (kx == q) = false := beq_eq_false_iff_ne.mpr (fun he => hq he.symm)
+        have hq_all := h q
+        simp only [lookup_map_cons, hkq, Bool.false_eq_true, ↓reduceIte] at hq_all
+        exact hq_all
+    · have hnone : (CborVal.map ((kx, vx) :: xs')).lookup ky = none := by
+        apply lookup_none_of_all_gt
+        intro p hp
+        rcases List.mem_cons.mp hp with rfl | hmem
+        · exact hgt
+        · exact dagCborKeyLt_trans ky kx p.1 hgt (hx_hd p hmem)
+      have hky := h ky
+      rw [hnone, lookup_map_cons] at hky
+      simp at hky
+
+/-- **Full Arbitrary-Permutation Encoding Equivalence (`DagCbor.encode_map_of_lookup_eq`)**:
+    Any two maps `xs` and `ys` (regardless of key order) with identical key-value lookups
+    canonicalize to the exact same `CborVal` and serialize to the **exact same DAG-CBOR bytes**. -/
+theorem DagCbor.encode_map_of_lookup_eq {xs ys : List (String × CborVal)}
+    (hlookup : ∀ q, (CborVal.map xs).lookup q = (CborVal.map ys).lookup q) :
+    canonicalize (.map xs) = canonicalize (.map ys) ∧
+    DagCbor.encode (.map xs) = DagCbor.encode (.map ys) := by
+  have hc_xs := (canonicalize_isCanonical (.map xs)).1
+  have hc_ys := (canonicalize_isCanonical (.map ys)).1
+  have heq_lists : canonicalize.encodeMapCanon xs = canonicalize.encodeMapCanon ys := by
+    apply sorted_map_ext_lookup hc_xs hc_ys
+    intro q
+    change (canonicalize (.map xs)).lookup q = (canonicalize (.map ys)).lookup q
+    rw [CborVal.lookup_canonicalize_map, CborVal.lookup_canonicalize_map, hlookup]
+  have hcanon : canonicalize (.map xs) = canonicalize (.map ys) :=
+    congrArg CborVal.map heq_lists
+  refine ⟨hcanon, ?_⟩
+  rw [← DagCbor.encode_canonicalize (.map xs), ← DagCbor.encode_canonicalize (.map ys), hcanon]
+
+/-- **RFC 8949 Length-First vs. Lexicographic Order Non-Vacuity Witness**:
+    Standard UTF-8 lexicographic order places `"aa" < "b"`, whereas RFC 8949 / IPLD DAG-CBOR
+    places `"b"` strictly before `"aa"` (`dagCborKeyLt "b" "aa" = true`). -/
+theorem dagCborKeyLt_differs_from_lex :
+    ("aa" < "b") ∧ dagCborKeyLt "b" "aa" = true ∧ dagCborKeyLt "aa" "b" = false := by
+  refine ⟨?_, rfl, rfl⟩
+  decide
+
 end LeanPDS.Proofs

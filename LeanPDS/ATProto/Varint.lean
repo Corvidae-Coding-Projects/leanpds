@@ -26,25 +26,21 @@ def decodeList : List UInt8 → Option (Nat × List UInt8)
 def encode (n : Nat) : ByteArray :=
   ByteArray.mk (encodeList n).toArray
 
-/-- Fast `ByteArray` varint decoder starting at `off`, returning `(value, nextOffset)`. -/
-def decodeAt (ba : ByteArray) (off : Nat := 0) : Option (Nat × Nat) := Id.run do
-  let mut acc : Nat := 0
-  let mut shift : Nat := 0
-  let mut idx := off
-  let mut steps := 0
-  while idx < ba.size && steps < 10 do
-    let b := (ba.get! idx).toNat
-    idx := idx + 1
-    steps := steps + 1
-    let low := b % 128
-    if b < 128 then
-      if steps > 1 && low == 0 then
-        return none
-      acc := acc + (low <<< shift)
-      return some (acc, idx)
+/-- Read up to `fuel` bytes from `ba` starting at `off` without copying the rest of `ba`. -/
+def sliceToList (ba : ByteArray) (off : Nat) : Nat → List UInt8
+  | 0 => []
+  | fuel + 1 =>
+    if h : off < ba.size then
+      ba[off] :: sliceToList ba (off + 1) fuel
     else
-      acc := acc + (low <<< shift)
-      shift := shift + 7
-  return none
+      []
+
+/-- Fast `ByteArray` varint decoder starting at `off`, returning `(value, nextOffset)`.
+    Directly executes the formally verified `decodeList` on a bounded 10-byte window. -/
+def decodeAt (ba : ByteArray) (off : Nat := 0) : Option (Nat × Nat) :=
+  let window := sliceToList ba off 10
+  match decodeList window with
+  | none => none
+  | some (n, rem) => some (n, off + (window.length - rem.length))
 
 end LeanPDS.ATProto.Varint

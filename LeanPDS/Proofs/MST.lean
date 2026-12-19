@@ -1486,6 +1486,214 @@ theorem PureMST.erase_insert_cancel {m : PureMST V}
     (m.insert k v).erase k = m :=
   PureMST.erase_insertWith_cancel hwf hnone v
 
+/-! ### Frame Laws, Lookup Extensionality & Multi-Layer Height-Gap Non-Vacuity -/
+
+theorem sortedInsert_mem_self_gen (k : String) (v : V) (xs : List (String × V)) :
+    (k, v) ∈ sortedInsert k v xs := by
+  induction xs with
+  | nil => simp [sortedInsert]
+  | cons hd rest ih =>
+    rcases hd with ⟨k1, v1⟩
+    simp only [sortedInsert]
+    by_cases hlt : k < k1
+    · simp [hlt]
+    · by_cases heq : (k == k1) = true
+      · simp [hlt, heq]
+      · simp [hlt, heq, ih]
+
+theorem sortedInsert_mem_other {k q : String} (hne : q ≠ k) (v u : V) :
+    ∀ (xs : List (String × V)),
+      ((q, u) ∈ sortedInsert k v xs) ↔ ((q, u) ∈ xs)
+  | [] => by
+    simp only [sortedInsert, List.mem_singleton, Prod.mk.injEq, List.not_mem_nil, iff_false]
+    rintro ⟨hqk, _⟩
+    exact hne hqk
+  | (k1, v1) :: rest => by
+    simp only [sortedInsert]
+    have hneq_pair : (q, u) ≠ (k, v) := fun h => by
+      injection h with hqk _
+      exact hne hqk
+    by_cases hlt : k < k1
+    · simp [hlt, hneq_pair]
+    · simp only [hlt, ↓reduceIte]
+      by_cases heq : (k == k1) = true
+      · have hkk1 : k = k1 := beq_iff_eq.mp heq
+        subst hkk1
+        have hneq1 : (q, u) ≠ (k, v1) := fun h => by
+          injection h with hqk _
+          exact hne hqk
+        simp [hneq_pair, hneq1]
+      · have heq_f : (k == k1) = false := Bool.eq_false_iff.mpr heq
+        simp [heq_f, sortedInsert_mem_other hne v u rest]
+
+theorem sortedErase_not_mem_gen (k : String) (v : V) :
+    ∀ (xs : List (String × V)),
+      List.Pairwise (fun a b => a.1 < b.1) xs →
+      (k, v) ∉ sortedErase k xs
+  | [], _ => by simp [sortedErase]
+  | (k1, v1) :: rest, List.Pairwise.cons hhd hrest => by
+    simp only [sortedErase]
+    by_cases hlt : k < k1
+    · simp only [hlt, ↓reduceIte, List.mem_cons, not_or]
+      constructor
+      · intro heq
+        injection heq with hk _
+        subst hk
+        exact string_lt_irrefl k hlt
+      · intro hmem
+        exact string_lt_irrefl k (string_lt_trans hlt (hhd (k, v) hmem))
+    · simp only [hlt, ↓reduceIte]
+      by_cases heq : (k == k1) = true
+      · simp only [heq, ↓reduceIte]
+        have hkk : k = k1 := beq_iff_eq.mp heq
+        subst hkk
+        intro hmem
+        exact string_lt_irrefl k (hhd (k, v) hmem)
+      · have heq_f : (k == k1) = false := Bool.eq_false_iff.mpr heq
+        simp only [heq_f, Bool.false_eq_true, ↓reduceIte, List.mem_cons, not_or]
+        have hne : k ≠ k1 := fun h => heq (beq_iff_eq.mpr h)
+        exact ⟨fun h => by injection h with hk _; exact hne hk, sortedErase_not_mem_gen k v rest hrest⟩
+
+theorem sortedErase_mem_other {k q : String} (hne : q ≠ k) (u : V) :
+    ∀ (xs : List (String × V)),
+      ((q, u) ∈ sortedErase k xs) ↔ ((q, u) ∈ xs)
+  | [] => Iff.rfl
+  | (k1, v1) :: rest => by
+    simp only [sortedErase]
+    by_cases hlt : k < k1
+    · simp [hlt]
+    · simp only [hlt, ↓reduceIte]
+      by_cases heq : (k == k1) = true
+      · have hkk1 : k = k1 := beq_iff_eq.mp heq
+        subst hkk1
+        have hneq1 : (q, u) ≠ (k, v1) := fun h => by
+          injection h with hqk _
+          exact hne hqk
+        simp [hneq1]
+      · have heq_f : (k == k1) = false := Bool.eq_false_iff.mpr heq
+        simp [heq_f, sortedErase_mem_other hne u rest]
+
+private theorem option_eq_of_eq_some_iff {α : Type} {o₁ o₂ : Option α}
+    (h : ∀ x, o₁ = some x ↔ o₂ = some x) : o₁ = o₂ := by
+  cases o₁ with
+  | none =>
+    cases o₂ with
+    | none => rfl
+    | some y =>
+      have := (h y).mpr rfl
+      nomatch this
+  | some x =>
+    exact ((h x).mp rfl).symm
+
+theorem PureMST.get_insertWith_self {height : String → Nat} {m : PureMST V}
+    (hwf : WfMST height m) (k : String) (v : V) :
+    (m.insertWith height k v).get k = some v := by
+  have hwf' := PureMST.insertWith_wf hwf k v
+  rw [WfMST.get_eq_some_iff hwf', PureMST.insertWith_toList hwf]
+  exact sortedInsert_mem_self_gen k v m.toList
+
+theorem PureMST.empty_get (q : String) : (PureMST.empty : PureMST V).get q = none := by
+  have hwf0 : WfMST (fun _ => 0) (PureMST.empty : PureMST V) := PureMST.empty_wf _
+  cases hget : (PureMST.empty : PureMST V).get q with
+  | none => rfl
+  | some v =>
+    have hmem := (WfMST.get_eq_some_iff hwf0).mp hget
+    nomatch hmem
+
+/-- **MST Insert Frame Law (`PureMST.get_insertWith_other`)**:
+    Inserting or updating key `k` leaves the lookup of every other key `q ≠ k` strictly unchanged. -/
+theorem PureMST.get_insertWith_other {height : String → Nat} {m : PureMST V}
+    (hwf : WfMST height m) {k q : String} (hne : q ≠ k) (v : V) :
+    (m.insertWith height k v).get q = m.get q := by
+  have hwf' := PureMST.insertWith_wf hwf k v
+  apply option_eq_of_eq_some_iff
+  intro u
+  rw [WfMST.get_eq_some_iff hwf', PureMST.insertWith_toList hwf,
+      sortedInsert_mem_other hne v u m.toList, ← WfMST.get_eq_some_iff hwf]
+
+theorem PureMST.get_insert_other {m : PureMST V}
+    (hwf : WfMST atprotoKeyHeight m) {k q : String} (hne : q ≠ k) (v : V) :
+    (m.insert k v).get q = m.get q :=
+  PureMST.get_insertWith_other hwf hne v
+
+theorem PureMST.get_erase_self_gen {height : String → Nat} {m : PureMST V}
+    (hwf : WfMST height m) (k : String) :
+    (m.erase k).get k = none := by
+  have hwf' := PureMST.erase_wf hwf k
+  cases hget : (m.erase k).get k with
+  | none => rfl
+  | some v =>
+    have hmem : (k, v) ∈ (m.erase k).toList := (WfMST.get_eq_some_iff hwf').mp hget
+    rw [PureMST.erase_toList hwf] at hmem
+    exact absurd hmem (sortedErase_not_mem_gen k v m.toList (WfSub.toList_sorted hwf.1))
+
+/-- **MST Erase Frame Law (`PureMST.get_erase_other`)**:
+    Deleting key `k` leaves the lookup of every other key `q ≠ k` strictly unchanged. -/
+theorem PureMST.get_erase_other {height : String → Nat} {m : PureMST V}
+    (hwf : WfMST height m) {k q : String} (hne : q ≠ k) :
+    (m.erase k).get q = m.get q := by
+  have hwf' := PureMST.erase_wf hwf k
+  apply option_eq_of_eq_some_iff
+  intro u
+  rw [WfMST.get_eq_some_iff hwf', PureMST.erase_toList hwf,
+      sortedErase_mem_other hne u m.toList, ← WfMST.get_eq_some_iff hwf]
+
+private theorem pairwise_lt_eq_of_mem_iff :
+    ∀ {xs ys : List (String × V)},
+      List.Pairwise (fun a b => a.1 < b.1) xs →
+      List.Pairwise (fun a b => a.1 < b.1) ys →
+      (∀ p, p ∈ xs ↔ p ∈ ys) →
+      xs = ys
+  | [], [], _, _, _ => rfl
+  | [], y :: _, _, _, hmem => by
+    have := (hmem y).mpr (List.Mem.head _)
+    nomatch this
+  | x :: _, [], _, _, hmem => by
+    have := (hmem x).mp (List.Mem.head _)
+    nomatch this
+  | x :: xs, y :: ys, List.Pairwise.cons hx_hd hx_tl, List.Pairwise.cons hy_hd hy_tl, hmem => by
+    have hxy_in : x ∈ y :: ys := (hmem x).mp (List.Mem.head _)
+    have hyx_in : y ∈ x :: xs := (hmem y).mpr (List.Mem.head _)
+    have hxy : x = y := by
+      rcases List.mem_cons.mp hxy_in with h1 | h1_tl
+      · exact h1
+      · rcases List.mem_cons.mp hyx_in with h2 | h2_tl
+        · exact h2.symm
+        · exact absurd (string_lt_trans (hy_hd x h1_tl) (hx_hd y h2_tl)) (string_lt_irrefl y.1)
+    subst hxy
+    congr 1
+    apply pairwise_lt_eq_of_mem_iff hx_tl hy_tl
+    intro p
+    constructor
+    · intro hp_xs
+      have hp_ne : p ≠ x := fun heq => by
+        subst heq
+        exact string_lt_irrefl p.1 (hx_hd p hp_xs)
+      rcases List.mem_cons.mp ((hmem p).mp (List.Mem.tail _ hp_xs)) with rfl | hp_ys
+      · exact absurd rfl hp_ne
+      · exact hp_ys
+    · intro hp_ys
+      have hp_ne : p ≠ x := fun heq => by
+        subst heq
+        exact string_lt_irrefl p.1 (hy_hd p hp_ys)
+      rcases List.mem_cons.mp ((hmem p).mpr (List.Mem.tail _ hp_ys)) with rfl | hp_xs
+      · exact absurd rfl hp_ne
+      · exact hp_xs
+
+/-- **Lookup Extensionality of Canonical MSTs (`WfMST.ext_get`)**:
+    Any two well-formed `PureMST`s that agree on key-value lookups (`∀ k, m₁.get k = m₂.get k`)
+    are **structurally identical (`m₁ = m₂`)** regardless of construction history! -/
+theorem WfMST.ext_get {height : String → Nat} {m₁ m₂ : PureMST V}
+    (hwf₁ : WfMST height m₁) (hwf₂ : WfMST height m₂)
+    (hget : ∀ k, m₁.get k = m₂.get k) :
+    m₁ = m₂ := by
+  apply WfMST.canonical_unique hwf₁ hwf₂
+  apply pairwise_lt_eq_of_mem_iff (WfSub.toList_sorted hwf₁.1) (WfSub.toList_sorted hwf₂.1)
+  intro p
+  rcases p with ⟨k, v⟩
+  change (k, v) ∈ m₁.toList ↔ (k, v) ∈ m₂.toList
+  rw [← WfMST.get_eq_some_iff hwf₁, ← WfMST.get_eq_some_iff hwf₂, hget k]
+
 /-! ## 10. MST Node `TreeEntry` Prefix-Compression Bijection Proof -/
 
 theorem sharedPrefixLenList_le_left : ∀ (a b : List UInt8),
@@ -1543,5 +1751,63 @@ theorem decompressEntries_compressEntries (xs : List (List UInt8 × V × Option 
     exact decompressEntriesAux_compressEntriesAux [] ((fk, fv, fr) :: rest)
 
 end MSTProofs
+
+/-- **Merkle Serialization Extensionality (`WfMST.serialize_eq_of_ext_get`)**:
+    Any two well-formed ATProto MSTs with identical key-value lookups serialize to the
+    **exact same Merkle root CID and exact same IPLD DAG-CBOR block list**. -/
+theorem WfMST.serialize_eq_of_ext_get {m₁ m₂ : PureMST CID}
+    (hwf₁ : WfMST atprotoKeyHeight m₁) (hwf₂ : WfMST atprotoKeyHeight m₂)
+    (hget : ∀ k, m₁.get k = m₂.get k) :
+    m₁ = m₂ ∧ m₁.serialize = m₂.serialize := by
+  have heq := WfMST.ext_get hwf₁ hwf₂ hget
+  exact ⟨heq, congrArg PureMST.serialize heq⟩
+
+/-- **Multi-Layer Height-Gap Non-Vacuity Witness (`WfMST.multilayer_gap_nonvacuous`)**:
+    Constructively exhibits a well-formed 3-layer (`layer = 2`) MST containing records at
+    height `0` (`"a"`) and height `2` (`"b"`) with an intermediate layer-`1` passthrough node,
+    confirming that `WfMST` is non-vacuously inhabited on multi-layer height-gap trees. -/
+theorem WfMST.multilayer_gap_nonvacuous :
+    let gapHeight : String → Nat := fun k => if k == "b" then 2 else 0
+    let m : PureMST Nat := PureMST.fromListWith gapHeight [("a", 10), ("b", 20)]
+    WfMST gapHeight m ∧
+    m.layer = 2 ∧
+    m.get "a" = some 10 ∧
+    m.get "b" = some 20 ∧
+    m.get "c" = none := by
+  dsimp only
+  let gapHeight : String → Nat := fun k => if k == "b" then 2 else 0
+  have hwf0 : WfMST gapHeight (PureMST.empty : PureMST Nat) := PureMST.empty_wf gapHeight
+  have hwf1 : WfMST gapHeight ((PureMST.empty : PureMST Nat).insertWith gapHeight "a" 10) :=
+    PureMST.insertWith_wf hwf0 "a" 10
+  have hwf2 : WfMST gapHeight (((PureMST.empty : PureMST Nat).insertWith gapHeight "a" 10).insertWith gapHeight "b" 20) :=
+    PureMST.insertWith_wf hwf1 "b" 20
+  have hne_ab : ("a" : String) ≠ "b" := by decide
+  have hne_cb : ("c" : String) ≠ "b" := by decide
+  have hne_ca : ("c" : String) ≠ "a" := by decide
+  have hlt_ab : ("a" : String) < "b" := by decide
+  have hnot_ba : ¬(("b" : String) < "a") := string_lt_asymm hlt_ab
+  have hbeq_ba : (("b" : String) == "a") = false := beq_eq_false_iff_ne.mpr hne_ab.symm
+  have hlist2 : (((PureMST.empty : PureMST Nat).insertWith gapHeight "a" 10).insertWith gapHeight "b" 20).toList =
+      [("a", 10), ("b", 20)] := by
+    rw [PureMST.insertWith_toList hwf1, PureMST.insertWith_toList hwf0]
+    have hemp : (PureMST.empty : PureMST Nat).toList = [] := rfl
+    rw [hemp]
+    simp [sortedInsert, hnot_ba, hbeq_ba]
+  have hlayer2 : (((PureMST.empty : PureMST Nat).insertWith gapHeight "a" 10).insertWith gapHeight "b" 20).layer = 2 := by
+    rw [WfMST.layer_eq_maxHeight hwf2, hlist2]
+    decide
+  have hfrom : PureMST.fromListWith gapHeight [("a", 10), ("b", 20)] =
+      ((PureMST.empty : PureMST Nat).insertWith gapHeight "a" 10).insertWith gapHeight "b" 20 := rfl
+  change WfMST gapHeight (PureMST.fromListWith gapHeight [("a", 10), ("b", 20)]) ∧
+    (PureMST.fromListWith gapHeight [("a", 10), ("b", 20)]).layer = 2 ∧
+    (PureMST.fromListWith gapHeight [("a", 10), ("b", 20)]).get "a" = some 10 ∧
+    (PureMST.fromListWith gapHeight [("a", 10), ("b", 20)]).get "b" = some 20 ∧
+    (PureMST.fromListWith gapHeight [("a", 10), ("b", 20)]).get "c" = none
+  rw [hfrom]
+  refine ⟨hwf2, hlayer2, ?_, ?_, ?_⟩
+  · rw [PureMST.get_insertWith_other hwf1 hne_ab, PureMST.get_insertWith_self hwf0]
+  · exact PureMST.get_insertWith_self hwf1 "b" 20
+  · rw [PureMST.get_insertWith_other hwf1 hne_cb, PureMST.get_insertWith_other hwf0 hne_ca]
+    exact PureMST.empty_get "c"
 
 end LeanPDS.Proofs

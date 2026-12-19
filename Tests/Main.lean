@@ -10,31 +10,71 @@ open LeanPDS.Server
     Referencing all top-level verified theorems here ensures `leanpds-test` depends directly
     on every machine-checked proof in `LeanPDS.Proofs.*`. -/
 section VerifiedTheoremAudit
+  -- 1. Production ByteArray Varint, CIDv1, TID Bijection/Order & ECDSA Low-S Group-Negation Proofs
   #check @LeanPDS.Proofs.Varint.decodeList_encodeList
   #check @LeanPDS.Proofs.Varint.encodeList_prefix_free
   #check @LeanPDS.Proofs.Varint.encodeList_of_decodeList
+  #check @LeanPDS.Proofs.Varint.decodeAt_encode_append_at
+  #check @LeanPDS.Proofs.Varint.decodeAt_encode_u64
+  #check @LeanPDS.Proofs.Varint.decodeAt_sound
   #check @LeanPDS.Proofs.CID.fromByteList_toByteList
+  #check @LeanPDS.Proofs.CID.decodeAt_toBytes_append_at
+  #check @LeanPDS.Proofs.CID.fromBytes_toBytes
+  #check @LeanPDS.Proofs.CID.fromTag42Bytes_toTag42Bytes
+  #check @LeanPDS.Proofs.CID.toBytes_injective
+  #check @LeanPDS.Proofs.CID.zero_witness_nonvacuous
   #check @LeanPDS.Proofs.TidClock.step_strictMono
+  #check @LeanPDS.Proofs.TidClock.nextTid_strictMono
+  #check @LeanPDS.Proofs.decodeTidNat_encodeTidNat
+  #check @LeanPDS.Proofs.encodeTidNat_injective
+  #check @LeanPDS.Proofs.isValidTid_encodeTidNat
+  #check @LeanPDS.Proofs.encodeTidNat_strictMono
   #check @LeanPDS.Proofs.EC.normalizeLowS_isLowS
+  #check @LeanPDS.Proofs.EC.normalizeLowS_eq_or_neg
+  #check @LeanPDS.Proofs.EC.normalizeLowS_of_isLowS
+  #check @LeanPDS.Proofs.EC.normalizeLowS_of_highS
+  #check @LeanPDS.Proofs.EC.normalizeLowS_unique
+  #check @LeanPDS.Proofs.EC.atproto_curves_lowS_nonvacuous
+
+  -- 2. IPLD DAG-CBOR Total Order, Map Lookup Preservation & Arbitrary-Permutation Equivalence Proofs
   #check @LeanPDS.Proofs.dagCborKeyLt_trans
   #check @LeanPDS.Proofs.dagCborKeyLt_trichotomy
+  #check @LeanPDS.Proofs.dagCborKeyLt_differs_from_lex
   #check @LeanPDS.Proofs.canonicalize_isCanonical
   #check @LeanPDS.Proofs.canonicalize_idem
   #check @LeanPDS.Proofs.insertCanonicalEntry_comm
+  #check @LeanPDS.Proofs.CborVal.lookup_canonicalize_map
+  #check @LeanPDS.Proofs.sorted_map_ext_lookup
+  #check @LeanPDS.Proofs.DagCbor.encode_map_of_lookup_eq
+
+  -- 3. ATProto v3 MST Canonical Uniqueness, Frame Laws, Extensionality & Height-Gap Non-Vacuity
   #check @LeanPDS.Proofs.WfMST.get_eq_some_iff
   #check @LeanPDS.Proofs.WfMST.canonical_unique
+  #check @LeanPDS.Proofs.WfMST.ext_get
+  #check @LeanPDS.Proofs.WfMST.serialize_eq_of_ext_get
+  #check @LeanPDS.Proofs.WfMST.multilayer_gap_nonvacuous
+  #check @LeanPDS.Proofs.PureMST.get_insertWith_other
+  #check @LeanPDS.Proofs.PureMST.get_erase_other
   #check @LeanPDS.Proofs.PureMST.insertWith_comm
   #check @LeanPDS.Proofs.PureMST.insert_comm
   #check @LeanPDS.Proofs.PureMST.insertWith_overwrite
   #check @LeanPDS.Proofs.PureMST.erase_insertWith_cancel
   #check @LeanPDS.Proofs.PureMST.erase_insert_cancel
   #check @LeanPDS.Proofs.decompressEntries_compressEntries
+
+  -- 4. Repository State-Machine Totality, Frame Soundness, Two-Party Relay Sync & Lifecycle Non-Vacuity
+  #check @LeanPDS.Proofs.applySingleOpToMst_ok_iff
   #check @LeanPDS.Proofs.applySingleOpToMst_sound
+  #check @LeanPDS.Proofs.applyWriteBatchToMst_ok_iff
   #check @LeanPDS.Proofs.applyWriteBatchToMst_sound
   #check @LeanPDS.Proofs.firehose_relay_root_agreement
+  #check @LeanPDS.Proofs.relay_any_wf_root_agreement
   #check @LeanPDS.Proofs.initPureRepoState_wf
+  #check @LeanPDS.Proofs.commitWriteBatch_ok_iff
   #check @LeanPDS.Proofs.commitWriteBatch_sound
+  #check @LeanPDS.Proofs.commitWriteBatch_revStr_strictMono
   #check @LeanPDS.Proofs.commitWriteBatch_trace_two
+  #check @LeanPDS.Proofs.repo_lifecycle_nonvacuous
 end VerifiedTheoremAudit
 
 private def assertCond (label : String) (ok : Bool) : IO Unit := do
