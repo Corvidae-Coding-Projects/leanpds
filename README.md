@@ -1,125 +1,139 @@
-# LeanPDS — Formally Verified Production Bluesky / AT Protocol PDS in Lean 4
+# LeanPDS
 
-`leanpds` is a first-party-feature-complete, production-tuned, live-federation-verified **AT Protocol Personal Data Server (PDS)** written and machine-verified in **Lean 4** (`v4.37.1`) with zero external Lean package dependencies.
-
-## Architecture & Production Engineering Highlights
-
-- **Maximized Pure Lean 4 Stack**:
-  - **Pure-Lean Cryptography** (`LeanPDS/Crypto/`): FIPS 180-4 SHA-256 & SHA-1, RFC 2104 HMAC-SHA256, RFC 8018 PBKDF2-HMAC-SHA256, Jacobian projective elliptic-curve arithmetic over **`secp256k1` (`ES256K`)** and **`NIST P-256` (`ES256`)**, RFC 6979 deterministic ECDSA with mandatory ATProto **Low-S normalization** and High-S malleability rejection, SEC1 compressed keys, `did:key:zQ3s...` / `did:key:zDna...` multibase, RFC 7638 JWK thumbprints, Base32/Base32-sortable/Base58btc/Base64/Base64url, HS256 & ES256/ES256K JWTs, and RFC 9449 OAuth 2.1 DPoP verification.
-  - **Pure-Lean ATProto v3 & Sync 1.1 Kernel** (`LeanPDS/ATProto/`): Minimal LEB128 varints, CIDv1 (`dag-cbor` `0x71` & `raw` `0x55`), monotonic 64-bit TIDs, DID/Handle/NSID/RecordKey/AT-URI syntax validators, strict IPLD **DAG-CBOR** + ATProto JSON Lexicon bridge, **CARv1** encoder/decoder, `O(log N)` structural **Merkle Search Tree (MST)** with prefix compression and Merkle inclusion/non-inclusion proofs, signed Repo v3 commits, **ATProto Sync 1.1 inductive firehose** CAR diffs (`prevData` + old/new key-spine proofs), incremental `sync.getRepo?since=<rev>` diff export, and `did:plc` genesis/custom-rotation operations + `did:web` W3C DID documents.
-  - **High-Throughput Storage, HTTP/1.1 Keep-Alive & `pread` Streaming Engine** (`LeanPDS/Storage/`, `LeanPDS/Net/`, `LeanPDS/Server/`):
-    - `O(1)` `Std.HashMap` indexes for DIDs, handles, emails, sessions, and OAuth tokens, with persistent session survival across daemon restarts.
-    - Per-account sharded atomic snapshots (`data/accounts/<did>.json`), `O(log N)` delta-only IPLD block flushes, and hot-block RAM trimming so single-user commits never rewrite other hosted accounts or keep cold historical blocks in memory.
-    - `O(log N)` binary-searched hot firehose ring buffer backed by an indexed `firehose.wal` offset table (`pread`) for bounded RAM and zero-copy historical cursor streaming.
-    - Full inbound **HTTP/1.1 persistent `keep-alive` pipelining**, `Expect: 100-continue`, `HEAD`, `ETag` / `If-None-Match` (`304 Not Modified`), zero-copy `pread` **`Range: bytes=...` (`206 Partial Content`)** media streaming, connection backpressure (`503` + `Retry-After`), and multi-tier token-bucket rate limiting (`RateLimit-*` headers, failed-login brute-force lockout, and per-account ATProto write-point budgets).
-  - **High-Speed C Socket & Pooled TLS FFI** (`ffi/leanpds_net.c`): Dual-stack IPv4/IPv6 TCP listener, stack-buffered socket reads, `pread` zero-copy file slices, `SIGINT`/`SIGTERM` graceful drain handlers, cached thread-safe `SSL_CTX`, and a **24-slot outbound TLS/TCP HTTP/1.1 Keep-Alive connection pool** for low-latency proxying to `api.bsky.app`, `api.bsky.chat`, `video.bsky.app`, `plc.directory`, `cloudflare-dns.com`, and `bsky.network`.
-
-- **First-Party `@atproto/pds` Feature Parity**:
-  - **Account Lifecycle, Email/Password/2FA & Bidirectional Migration**: `createAccount` (with `recoveryKey` and incoming migration `did` + `reserveSigningKey` key adoption), `createSession` / `refreshSession` / `getSession` / `deleteSession`, **Email 2FA (`emailAuthFactor` / `authFactorToken`)**, `requestEmailConfirmation` / `confirmEmail`, `requestEmailUpdate` / `updateEmail`, `requestPasswordReset` / `resetPassword` (with automatic session revocation), `requestAccountDelete` / `deleteAccount`, `activateAccount` / `deactivateAccount` / `checkAccountStatus`, `listMissingBlobs`, and full user-controlled PLC rotation (`getRecommendedDidCredentials`, `requestPlcOperationSignature`, `signPlcOperation`, `submitPlcOperation`).
-  - **OAuth 2.1 + PAR + PKCE (`S256`) + RFC 9449 DPoP + Granular `permission-set` Scopes**: Rotating `DPoP-Nonce`, `htu`/`htm`/`ath` binding, DPoP `jti` anti-replay cache, `query` & SPA `fragment` response modes, unsafe `redirect_uri` scheme blocking, HTML5 sign-in + 2FA UI, granular `repo:...`, `rpc:...`, `blob:...`, `account:...`, `identity:...` and `include:<permission-set-nsid>` (`app.bsky.authCreatePosts`, `app.bsky.authFullApp`, or any hosted/resolved `permission-set` lexicon) scope enforcement, and persistent token storage.
-  - **Full `lexicon.garden` Parity, Pure-Lean Lexicon v1 Validator & MCP Server** (`LeanPDS/ATProto/Lexicon.lean`, `LeanPDS/Server/LexiconGarden.lean`):
-    - Pure-Lean Lexicon v1 schema & record/params/input validator enforcing ATProto `validate: true | false | omit` across `repo.createRecord`, `putRecord`, `applyWrites`, and `space.*` writes, with automatic indexing of published `com.atproto.lexicon.schema` records.
-    - `GET /xrpc/com.atproto.lexicon.resolveLexicon` (`ETag`, `If-None-Match` `304`, `If-Match` `412`, resolving local hosted schemas, `_lexicon.<authority>` DoH TXT -> remote PDS, and live `https://lexicon.garden` fallback), `POST /xrpc/com.atproto.lexicon.validate`, and `GET /xrpc/garden.lexicon.browse` (segment-aligned NSID prefix matching, `lexiconType` filtering, and cursor pagination).
-    - `GET /llms.txt`, `GET /lexicon/<did>/<nsid>/llms.txt`, and `POST /mcp` (Model Context Protocol JSON-RPC 2.0 Streamable HTTP server implementing `resolve_lexicon`, `search_lexicons`, `describe_lexicon`, `validate_lexicon`, `check_compatibility`, `discover_permission_sets`, and `lexicon://browse/{prefix}`).
-  - **Native ATProto Spaces Engine (`com.atproto.space.*`, `com.atproto.memberspace.*`)** (`LeanPDS/Server/Spaces.lean`): Full PDS-hosted personal, member, and managed spaces (`createSpace`, `getSpace`, `updateSpace`, `deleteSpace`, `listSpaces`, `memberspace.listMembers`/`putMembers`/`removeMembers`, multi-user space repos `createRecord`/`putRecord`/`getRecord`/`listRecords`/`deleteRecord`/`applyWrites`/`clearRecords`, `getLatestCommit`, `listRepoOps`, `listBlobs`/`getBlob`, `listWriters`/`removeWriter`, `getRepo`/`importRepo` & `exportSpaceMeta`/`importSpaceMeta` STAR archives, `getDelegationToken`, `authorizeSpaceSync` with `confirmRegistration` & real-time `notifySpaceUpdate` webhooks, and `notifyCredentialsRevoked`).
-  - **DNS-over-HTTPS Custom-Domain Handles, Identity & Downstream Service Proxying**: Native `_atproto.<handle>` DNS TXT resolution via DoH + `/.well-known/atproto-did`, `identity.resolveHandle` / `resolveDid` / `resolveIdentity` / `refreshIdentity`, `server.reserveKemKey` (`#atproto_kem`), `sync.getCheckout` / `getHostStatus` / `listHosts`, `label.queryLabels`, `Atproto-Repo-Rev` consistency headers, and automatic `ES256`/`ES256K` Service-Auth proxying for `app.bsky.*`, `app.bsky.video.*`, `chat.bsky.*`, `tools.ozone.*`, and explicit `atproto-proxy` headers.
-  - **Complete `com.atproto.admin.*`, Moderation & Observability**: Full Basic-Auth admin API (`getAccountInfo`, `getAccountInfos`, `searchAccounts`, `sendEmail`, `updateAccountEmail`, `updateAccountHandle`, `updateAccountPassword`, `updateAccountSigningKey`, `deleteAccount`, `getInviteCodes`, `disableInviteCodes`, `disableAccountInvites`, `enableAccountInvites`, and account/record/blob takedowns via `getSubjectStatus` / `updateSubjectStatus`), `com.atproto.moderation.createReport`, OpenMetrics/Prometheus `/metrics`, `/_health`, and a content-negotiated HTML/ASCII landing dashboard.
-
-- **Machine-Checked Formal Verification (`LeanPDS/Proofs/` — Zero `sorry`, Zero Custom Axioms)**:
-  - `LeanPDS/Proofs/Encoding.lean`: Production `ByteArray` minimal LEB128 varint round-trip, offset framing, prefix-freeness, and canonical minimal-encoding soundness (`Varint.decodeAt_encode_append_at`, `Varint.decodeAt_sound`); production `ByteArray` & Tag-42 CIDv1 round-trip and injectivity (`CID.fromBytes_toBytes`, `CID.fromTag42Bytes_toTag42Bytes`, `CID.toBytes_injective`); 13-character Base32-sortable TID string bijection, injectivity, validity, and strict UTF-8 lexicographic monotonicity (`decodeTidNat_encodeTidNat`, `encodeTidNat_strictMono`, `TidClock.nextTid_strictMono`); and complete ECDSA Low-S group-negation uniqueness (`EC.normalizeLowS_eq_or_neg`, `EC.normalizeLowS_unique`, `EC.atproto_curves_lowS_nonvacuous`).
-  - `LeanPDS/Proofs/DagCbor.lean`: Strict total order proofs (irreflexivity, asymmetry, transitivity, trichotomy, and length-first non-vacuity) for RFC 8949 / IPLD DAG-CBOR map key ordering (`dagCborKeyLt`), `canonicalize` soundness (`IsCanonical`), idempotence, unconditional map lookup preservation across unsorted maps (`CborVal.lookup_canonicalize_map`), canonical map extensionality (`sorted_map_ext_lookup`), and arbitrary-permutation binary encoding equivalence (`DagCbor.encode_map_of_lookup_eq`).
-  - `LeanPDS/Proofs/MST.lean`: Full inductive specification of ATProto v3 MSTs (`WfSub`, `WfMST`, including height-gap passthrough nodes and top-pruning, with multi-layer height-gap non-vacuity witness `WfMST.multilayer_gap_nonvacuous`), `O(log N)` BST lookup soundness & completeness (`WfMST.get_eq_some_iff`), **Fundamental Canonical Uniqueness (`WfMST.canonical_unique`)**, **Lookup & Serialization Extensionality (`WfMST.ext_get`, `WfMST.serialize_eq_of_ext_get`)**, insert/erase **Frame Laws** (`PureMST.get_insertWith_other`, `PureMST.get_erase_other`), full operational verification of `splitSub`, `joinSub`, `insertSub`, `eraseSub`, `PureMST.insertWith`, and `PureMST.erase`, **History Independence** (`PureMST.insert_comm`, `PureMST.erase_insert_cancel`, `PureMST.insertWith_overwrite`), and MST node prefix-compression bijection (`decompressEntries_compressEntries`).
-  - `LeanPDS/Proofs/RepoSync.lean`: Verification of the repository commit & firehose engine (`RepoEngine.lean`)—proving `WfRepoState` invariant preservation, content-addressed blockstore closure, single-op frame laws, exact bidirectional `.ok` progress (`applySingleOpToMst_ok_iff`, `commitWriteBatch_ok_iff`), strict logical & UTF-8 TID `rev` and firehose `seq` monotonicity (`commitWriteBatch_sound`, `commitWriteBatch_revStr_strictMono`, `commitWriteBatch_trace_two`), **Two-Party PDS ↔ Relay Firehose & Serialization Agreement (`firehose_relay_root_agreement`, `relay_any_wf_root_agreement`)**, and zero-assumption multi-commit lifecycle non-vacuity (`repo_lifecycle_nonvacuous`).
+**A Bluesky / AT Protocol Personal Data Server written — and mathematically proven — in Lean 4.**
 
 ---
 
-## Build & Verify
+## What is this?
 
-Prerequisites: [Elan / Lean 4](https://lean-lang.org/) (`leanprover/lean4:v4.37.1`) and a C compiler with OpenSSL development headers (`libssl-dev` / `openssl-devel`).
+Bluesky is built on an open network called the **AT Protocol**. Instead of locking your account inside one company's database forever, the network lets anyone run their own **Personal Data Server (PDS)** — the home server that holds your identity, posts, photos, videos, and social connections. If you ever want to switch servers later, you can pack up your account and move without losing your handle, posts, or followers.
+
+**LeanPDS** is a complete, production-ready Personal Data Server built from scratch in **[Lean 4](https://lean-lang.org/)**, a programming language that is also a mathematical proof assistant.
+
+### Why build a server in Lean 4?
+
+Most software relies on testing: you try lots of inputs and hope no weird edge case slips through. LeanPDS still has extensive live test suites, **plus** computer-checked mathematical proofs covering its core storage engine. Before the server even compiles, Lean verifies that:
+
+- Creating, editing, or deleting a post can never accidentally corrupt or hide another record.
+- No matter what order thousands of edits happen in, your account's underlying data tree always settles into one exact, canonical shape.
+- Every update broadcast to the Bluesky network matches your server's real state bit-for-bit.
+
+It has **zero external Lean package dependencies**, compiles to a fast native binary, and speaks the exact same protocol as an official Bluesky PDS.
+
+---
+
+## What can it do?
+
+- **Run real Bluesky accounts**: Create accounts, log in from the official Bluesky app or any AT Protocol client, publish posts, upload images and videos, follow people, like, and repost.
+- **Move accounts in or out**: Migrate an existing Bluesky account onto LeanPDS — or move an account off LeanPDS to another server — while keeping your identity, posts, blobs, and followers.
+- **Account security & self-service**: Email verification, optional email two-factor authentication (2FA), password resets, named App Passwords (with limited permissions), and full account export or deletion.
+- **Modern OAuth sign-in with fine-grained permissions**: Supports AT Protocol OAuth 2.1 so third-party apps can ask for specific permissions (for example, *"allow creating posts, but not deleting old posts or reading my email"*).
+- **Private & group Spaces**: Built-in support for AT Protocol Spaces — create private personal spaces (for bookmarks or drafts) or shared group spaces where invited members can read and write together.
+- **Built-in Schema Directory & AI integration (`lexicon.garden` parity)**: Resolves, browses, and validates AT Protocol data schemas (`Lexicons`), serves clean documentation at `/llms.txt`, and exposes a read-only Model Context Protocol (`/mcp`) endpoint so AI tools can inspect schemas directly.
+- **Built for real-world traffic**: Persistent HTTP/1.1 keep-alive connection pooling, smooth byte-range video/audio streaming, automatic rate limiting, login brute-force lockouts, admin moderation/takedown tools, hot backups, and Prometheus `/metrics`.
+
+---
+
+## Quick Start (Local Setup)
+
+By default, LeanPDS runs in **safe local mode**: it listens on `http://localhost:2583` and does **not** broadcast test accounts to the public Bluesky network until you explicitly turn federation flags on.
+
+### 1. Install prerequisites
+
+You only need:
+1. **[Elan / Lean 4](https://lean-lang.org/install/)** (automatically picks up `v4.37.1` from `lean-toolchain`)
+2. **A C compiler and OpenSSL headers** (on Ubuntu/Debian: `sudo apt-get install build-essential libssl-dev`)
+
+### 2. Build the server
 
 ```bash
-# Build the leanpds server binary and typecheck all formal proofs
 lake build leanpds
-
-# Build and run the internal crypto vector, MST/CAR, OAuth DPoP, AppView proxy & firehose test suite
-lake build leanpds-test && ./.lake/build/bin/leanpds-test
 ```
 
-## CLI Usage & Operator Commands
-
-By default, `leanpds serve` binds to `0.0.0.0:2583` (`http://localhost:2583`, `--data-dir ./data`) with `--publish-plc` and `--notify-relay` **disabled** for safe local development:
+### 3. Start the server
 
 ```bash
-# Start local development PDS (http://localhost:2583)
 ./.lake/build/bin/leanpds serve
+```
 
-# Account administration
-./.lake/build/bin/leanpds account create alice.localhost supersecret --email alice@example.com
+Open **`http://localhost:2583`** in your web browser to see the live server dashboard.
+
+### 4. Create an account
+
+In another terminal, create a local account from the command line (or sign up through any Bluesky client pointed at `http://localhost:2583`):
+
+```bash
+./.lake/build/bin/leanpds account create alice.localhost my-secret-password --email alice@example.com
+```
+
+---
+
+## Everyday Operator Commands
+
+```bash
+# List all accounts hosted on this server
 ./.lake/build/bin/leanpds account list --data-dir ./data
-./.lake/build/bin/leanpds account reset-password alice.localhost newsecret --data-dir ./data
-./.lake/build/bin/leanpds account takedown alice.localhost --data-dir ./data
-./.lake/build/bin/leanpds account untakedown alice.localhost --data-dir ./data
-./.lake/build/bin/leanpds account export-car alice.localhost alice.car --data-dir ./data
-./.lake/build/bin/leanpds account tokens --data-dir ./data
 
-# Invite management, hot backup, inspection & CARv1 verification
+# Reset a user's password (also signs out old sessions)
+./.lake/build/bin/leanpds account reset-password alice.localhost new-password --data-dir ./data
+
+# Export a user's entire repository to a portable .car file (and verify it)
+./.lake/build/bin/leanpds account export-car alice.localhost alice.car --data-dir ./data
+./.lake/build/bin/leanpds verify-car alice.car
+
+# Create and list invite codes (when --invite-required is enabled)
 ./.lake/build/bin/leanpds invite create 5 --data-dir ./data
 ./.lake/build/bin/leanpds invite list --data-dir ./data
+
+# Take a clean backup snapshot or inspect storage details
 ./.lake/build/bin/leanpds backup ./backup-snapshot --data-dir ./data
 ./.lake/build/bin/leanpds inspect ./data
-./.lake/build/bin/leanpds verify-car alice.car
+
+# Temporarily suspend (takedown) or restore an account
+./.lake/build/bin/leanpds account takedown alice.localhost --data-dir ./data
+./.lake/build/bin/leanpds account untakedown alice.localhost --data-dir ./data
 ```
 
-### Server & Production Tuning Flags (`PDS_*` Env Vars Supported)
+---
 
-| Flag | Env Var | Default | Description |
+## Configuration Options
+
+Every setting can be passed as a command-line flag or an environment variable:
+
+| Flag | Environment Variable | Default | What it controls |
 | :--- | :--- | :--- | :--- |
-| `--host <addr>` | `PDS_HOST` | `0.0.0.0` | TCP bind address (`::` for dual-stack IPv4+IPv6) |
-| `--port <port>` | `PDS_PORT` | `2583` | TCP listen port |
-| `--hostname <domain>` | `PDS_HOSTNAME` | `localhost` | Public PDS hostname |
-| `--public-url <url>` | `PDS_PUBLIC_URL` | `http://localhost:2583` | Public base URL (`https://<hostname>` when non-local) |
-| `--data-dir <dir>` | `PDS_DATA_DIR` | `./data` | Persistent sharded storage directory |
-| `--appview-url <url>` | `PDS_APPVIEW_URL` | `https://api.bsky.app` | Downstream Bluesky AppView URL |
-| `--plc-url <url>` | `PDS_PLC_URL` | `https://plc.directory` | DID PLC directory URL |
-| `--relay-url <url>` | `PDS_RELAY_URL` | `https://bsky.network` | ATProto Relay URL for `requestCrawl` |
-| `--publish-plc` | `PDS_PUBLISH_PLC` | `false` | Publish signed `did:plc` operations to `--plc-url` |
-| `--notify-relay` | `PDS_NOTIFY_RELAY` | `false` | Notify `--relay-url` via `requestCrawl` on commits |
-| `--invite-required` | `PDS_INVITE_REQUIRED` | `false` | Require invite codes for `createAccount` |
-| `--admin-password <pw>` | `PDS_ADMIN_PASSWORD` | `admin` | HTTP Basic Auth password for `com.atproto.admin.*` & `/metrics` |
-| `--contact-email <addr>` | `PDS_CONTACT_EMAIL` | *(unset)* | Operator contact email exposed in `describeServer` |
-| `--mail-webhook-url <url>` | `PDS_MAIL_WEBHOOK_URL` | *(unset)* | HTTPS JSON webhook for confirmation/reset/2FA tokens |
-| `--trust-proxy` | `PDS_TRUST_PROXY` | `false` | Trust `CF-Connecting-IP` / `X-Forwarded-For` from external proxies |
-| `--max-connections <n>` | — | `1024` | Max concurrent HTTP connections (`503` backpressure) |
-| `--max-ws-clients <n>` | — | `256` | Max concurrent `subscribeRepos` WebSocket clients |
-| `--max-blob-mb <mb>` | `PDS_MAX_BLOB_MB` | `50` | Max single media blob upload size in MiB |
-| `--account-quota-mb <mb>` | — | `10240` | Per-account blob storage quota in MiB |
-| `--rate-limit <req/min>` | `PDS_RATE_LIMIT_PER_MIN` | `3000` | Per-IP HTTP request rate limit per minute (`0` = unlimited) |
-| `--login-rate-limit <n>` | — | `30` | Failed login brute-force lockout threshold per 5 minutes |
-| `--write-points-per-hour <n>` | — | `5000` | Per-account ATProto write-point budget per hour |
+| `--host <addr>` | `PDS_HOST` | `0.0.0.0` | Network address to listen on (`::` for dual IPv4 + IPv6) |
+| `--port <port>` | `PDS_PORT` | `2583` | Port number to listen on |
+| `--hostname <domain>` | `PDS_HOSTNAME` | `localhost` | Your server's domain name (e.g. `pds.example.com`) |
+| `--public-url <url>` | `PDS_PUBLIC_URL` | `http://localhost:2583` | Full public URL of your server (e.g. `https://pds.example.com`) |
+| `--data-dir <dir>` | `PDS_DATA_DIR` | `./data` | Folder where accounts, posts, and media files are stored |
+| `--admin-password <pw>` | `PDS_ADMIN_PASSWORD` | `admin` | Password for admin moderation APIs and remote `/metrics` **(change in production!)** |
+| `--invite-required` | `PDS_INVITE_REQUIRED` | `false` | Require an invite code before someone can create an account |
+| `--publish-plc` | `PDS_PUBLISH_PLC` | `false` | Register new `did:plc` identities on the public directory (`plc.directory`) |
+| `--notify-relay` | `PDS_NOTIFY_RELAY` | `false` | Notify the Bluesky Relay (`bsky.network`) when new posts are published |
+| `--appview-url <url>` | `PDS_APPVIEW_URL` | `https://api.bsky.app` | Bluesky AppView used to fetch timelines, profiles, and search |
+| `--plc-url <url>` | `PDS_PLC_URL` | `https://plc.directory` | Identity directory URL |
+| `--relay-url <url>` | `PDS_RELAY_URL` | `https://bsky.network` | Relay URL notified when `--notify-relay` is turned on |
+| `--contact-email <addr>` | `PDS_CONTACT_EMAIL` | *(unset)* | Public contact email shown in server metadata |
+| `--mail-webhook-url <url>` | `PDS_MAIL_WEBHOOK_URL` | *(unset)* | Webhook URL to deliver verification, 2FA, and password-reset emails |
+| `--trust-proxy` | `PDS_TRUST_PROXY` | `false` | Trust `X-Forwarded-For` / `CF-Connecting-IP` headers from your reverse proxy |
+| `--max-blob-mb <mb>` | `PDS_MAX_BLOB_MB` | `50` | Largest single image/video upload allowed (in MiB) |
+| `--account-quota-mb <mb>` | — | `10240` | Total media storage limit per account (in MiB, default 10 GiB) |
+| `--max-connections <n>` | — | `1024` | Max simultaneous HTTP connections before returning `503` |
+| `--max-ws-clients <n>` | — | `256` | Max simultaneous firehose WebSocket listeners |
+| `--rate-limit <req/min>` | `PDS_RATE_LIMIT_PER_MIN` | `3000` | Max requests per IP address per minute (`0` disables the limit) |
+| `--login-rate-limit <n>` | — | `30` | Failed login attempts per 5 minutes before temporary lockout |
+| `--write-points-per-hour <n>` | — | `5000` | Hourly post/edit/delete write budget per account |
 
-## External Oracle Harnesses & Regression Replays
+---
 
-```bash
-# Run standalone regression replays
-python3 repros/repro_001_outbound_tls_ca_bundle.py
-python3 repros/repro_002_concurrent_writes_persistence_race.py
-python3 repros/repro_003_oauth_dpop_htu_validation.py
-python3 repros/repro_004_federated_service_auth_jwt.py
-python3 repros/repro_005_sigterm_idle_keepalive_drain.py
+## Going Live on the Internet
 
-# Run first-party PDS Lexicon parity, cross-PDS migration, keep-alive/byte-range & high-concurrency load suite
-python3 scripts/first_party_parity_and_load_suite.py
+To run LeanPDS as a public server connected to the live Bluesky network:
 
-# Run lexicon.garden parity, pure-Lean Lexicon v1 validator, MCP, granular OAuth permission-sets & ATProto Spaces suite
-python3 scripts/lexicon_garden_and_spaces_suite.py
-
-# Run clean-room OpenSSL + ATProto v3 MST stateful exploration harness
-python3 scripts/real_test_harness.py --seed 20261219 --sequences 8 --steps 40
-```
-
-## Production Federation Deployment
-
-Hardened reverse-proxy (`keepalive 64` upstream pooling) and `systemd` templates are provided in [`deploy/Caddyfile`](deploy/Caddyfile), [`deploy/nginx.conf`](deploy/nginx.conf), and [`deploy/leanpds.service`](deploy/leanpds.service):
+1. **Point a domain name** (for example, `pds.example.com` and wildcard `*.pds.example.com` for user handles) at your Linux server.
+2. **Put Caddy or Nginx in front for HTTPS.** Ready-to-use templates are included in `deploy/Caddyfile`, `deploy/nginx.conf`, and `deploy/leanpds.service`.
+3. **Start LeanPDS with live federation enabled** and a strong admin password:
 
 ```bash
 ./.lake/build/bin/leanpds serve \
@@ -133,4 +147,51 @@ Hardened reverse-proxy (`keepalive 64` upstream pooling) and `systemd` templates
   --invite-required \
   --trust-proxy \
   --admin-password "$LEANPDS_ADMIN_PASSWORD"
+```
+
+---
+
+## What Is Mathematically Proven?
+
+All formal proofs live in `LeanPDS/Proofs/` and are checked from first principles by the Lean 4 kernel with **zero unproven shortcuts (`sorry`) and zero custom axioms**:
+
+1. **IDs, Timestamps & Signatures (`LeanPDS/Proofs/Encoding.lean`)**
+   - Binary length prefixes (varints) and content hashes (CIDs) always decode back to the exact values that produced them, with no ambiguous encodings.
+   - Record timestamps (TIDs) always move strictly forward, and sorting them as plain text matches chronological order.
+   - Digital signatures enforce canonical "Low-S" form, blocking signature-malleability tricks.
+2. **Deterministic Binary Records (`LeanPDS/Proofs/DagCbor.lean`)**
+   - Any two records with the same fields always serialize to the exact same DAG-CBOR bytes — even if their fields arrived in a different order — so cryptographic hashes never drift.
+3. **Unbreakable Data Trees (`LeanPDS/Proofs/MST.lean`)**
+   - Every user's repository is stored in a Merkle Search Tree (MST). We prove **history independence**: inserting or deleting records in *any* order always produces the exact same tree and root hash, and updating one key leaves every other key untouched.
+4. **Guaranteed Network Sync (`LeanPDS/Proofs/RepoSync.lean`)**
+   - Whenever an account commits a batch of changes, LeanPDS emits an event on its real-time firehose stream. We prove that any Bluesky Relay replaying those stream events arrives at the **exact same repository root hash** as the server itself.
+
+---
+
+## Running the Test Suites
+
+To run the built-in Lean verification tests (cryptography vectors, MST/CAR checks, OAuth DPoP, AppView proxying, and firehose streaming):
+
+```bash
+lake build leanpds-test && ./.lake/build/bin/leanpds-test
+```
+
+If you have Python 3 with `httpx` and `cryptography` installed (`pip install httpx cryptography`), you can also run the full end-to-end process, load, migration, `lexicon.garden`, and fuzzing suites:
+
+```bash
+# Regression tests
+python3 repros/repro_001_outbound_tls_ca_bundle.py
+python3 repros/repro_002_concurrent_writes_persistence_race.py
+python3 repros/repro_003_oauth_dpop_htu_validation.py
+python3 repros/repro_004_federated_service_auth_jwt.py
+python3 repros/repro_005_sigterm_idle_keepalive_drain.py
+
+# First-party PDS parity, cross-PDS account migration & 24-thread load benchmark
+python3 scripts/first_party_parity_and_load_suite.py
+
+# Lexicon v1 validation, lexicon.garden + MCP parity, granular OAuth & ATProto Spaces suite
+python3 scripts/lexicon_garden_and_spaces_suite.py
+
+# Clean-room OpenSSL + randomized stateful exploration harness
+python3 scripts/real_test_harness.py --seed 20261219 --sequences 8 --steps 40
 ```
