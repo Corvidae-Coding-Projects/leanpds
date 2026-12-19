@@ -1,0 +1,28 @@
+[Unit]
+Description=LeanPDS - Formally Verified Bluesky / AT Protocol PDS in Lean 4
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=leanpds
+Group=leanpds
+WorkingDirectory=/var/lib/leanpds
+ExecStart=/usr/local/bin/leanpds serve \
+  --host 127.0.0.1 \
+  --port 2583 \
+  --hostname pds.example.com \
+  --public-url https://pds.example.com \
+  --data-dir /var/lib/leanpds/data \
+  --appview-url https://api.bsky.app \
+  --plc-url https://plc.directory \
+  --publish-plc \
+  --notify-relay \
+  --invite-required \
+  --admin-password CHANGE_ME_ADMIN_SECRET
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

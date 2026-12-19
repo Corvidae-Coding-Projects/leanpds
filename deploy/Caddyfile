@@ -1,0 +1,19 @@
+# Caddyfile for LeanPDS (AT Protocol Personal Data Server)
+# Automatic TLS + wildcard handle subdomains + WebSocket subscribeRepos firehose
+
+pds.example.com, *.pds.example.com {
+	# For wildcard TLS certificates, configure your DNS provider ACME challenge module here if hosting *.pds.example.com handles:
+	# tls {
+	#     dns cloudflare {env.CF_API_TOKEN}
+	# }
+
+	request_body {
+		max_size 64MB
+	}
+
+	reverse_proxy 127.0.0.1:2583 {
+		header_up Host {host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+	}
+}

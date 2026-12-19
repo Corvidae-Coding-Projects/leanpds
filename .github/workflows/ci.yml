@@ -1,0 +1,42 @@
+name: LeanPDS Verification & E2E CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  verify-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install OpenSSL development headers & Python test deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev pkg-config python3-pip
+          python3 -m pip install --upgrade httpx cryptography
+
+      - name: Install Elan (Lean 4 toolchain manager)
+        run: |
+          curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Audit zero `sorry` across LeanPDS
+        run: |
+          ! grep -rn '\bsorry\b' LeanPDS/
+
+      - name: Build `leanpds` & machine-checked proof suite
+        run: |
+          lake build leanpds leanpds-test
+
+      - name: Run Lean crypto, MST, OAuth DPoP, AppView proxy & firehose suite
+        run: |
+          ./.lake/build/bin/leanpds-test
+
+      - name: Run standalone local regression replays
+        run: |
+          python3 repros/repro_002_concurrent_writes_persistence_race.py
+          python3 repros/repro_003_oauth_dpop_htu_validation.py
+          python3 repros/repro_004_federated_service_auth_jwt.py

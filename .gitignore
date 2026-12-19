@@ -1,0 +1,26 @@
+# Lake / Lean 4 build artifacts
+/.lake/
+/build/
+
+# Local PDS runtime data & secrets (never commit!)
+/data/
+*.car
+*.wal
+*.blk
+*.tmp
+jwt.secret
+oauth_p256.key
+state.json
+daemon.log
+
+# Python / Node test caches
+__pycache__/
+*.py[cod]
+.venv/
+node_modules/
+
+# Editor & OS files
+.DS_Store
+.env
+*.swp
+*~
