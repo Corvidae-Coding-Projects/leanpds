@@ -1,5 +1,5 @@
 [Unit]
-Description=LeanPDS - Formally Verified Bluesky / AT Protocol PDS in Lean 4
+Description=LeanPDS - Formally Verified Production AT Protocol PDS in Lean 4
 After=network-online.target
 Wants=network-online.target
 
@@ -8,6 +8,7 @@ Type=simple
 User=leanpds
 Group=leanpds
 WorkingDirectory=/var/lib/leanpds
+EnvironmentFile=-/etc/leanpds/leanpds.env
 ExecStart=/usr/local/bin/leanpds serve \
   --host 127.0.0.1 \
   --port 2583 \
@@ -19,10 +20,19 @@ ExecStart=/usr/local/bin/leanpds serve \
   --publish-plc \
   --notify-relay \
   --invite-required \
-  --admin-password CHANGE_ME_ADMIN_SECRET
+  --trust-proxy \
+  --max-connections 1024 \
+  --max-ws-clients 256
+KillSignal=SIGTERM
+TimeoutStopSec=15
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=65535
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/leanpds/data
 
 [Install]
 WantedBy=multi-user.target

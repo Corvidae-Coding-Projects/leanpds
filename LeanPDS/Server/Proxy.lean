@@ -20,9 +20,9 @@ def parseAtprotoProxyHeader (hdr : String) : Option (String × String) :=
     if !did.isEmpty && !svcId.isEmpty then some (did, svcId) else none
   | _ => none
 
-/-- Forward an XRPC request to a downstream ATProto service (e.g. `did:web:api.bsky.app#bsky_appview`
-    or `did:web:api.bsky.chat#bsky_chat`), signing a short-lived `ES256K`/`ES256` Service Auth JWT
-    using the user's repository signing key if authenticated! -/
+/-- Forward an XRPC request to a downstream ATProto service (e.g. `did:web:api.bsky.app#bsky_appview`,
+    `did:web:api.bsky.chat#bsky_chat`, `did:web:video.bsky.app#bsky_video`, or labeler/Ozone services),
+    signing a short-lived `ES256K`/`ES256` Service Auth JWT using the user's repository signing key! -/
 def proxyXrpcToService
     (stMutex : Std.Mutex PdsState)
     (req : HttpRequest)
@@ -31,6 +31,9 @@ def proxyXrpcToService
     (serviceId : String)
     (authOpt : Option AuthContext)
     (nowSec : Nat) : IO HttpResponse := do
+  stMutex.atomically do
+    modify fun s => { s with metrics := { s.metrics with proxyRequests := s.metrics.proxyRequests + 1 } }
+
   let docRes ← resolveDidDocument stMutex targetDid
   let endpointBase ←
     match docRes with
@@ -60,7 +63,7 @@ def proxyXrpcToService
     let svcJwt := createServiceAuthJwt auth.account.signingKey auth.account.did targetDid (some nsid) nowSec 60 jti
     outHeaders := outHeaders ++ [("Authorization", s!"Bearer {svcJwt}")]
 
-  match ← httpClientRequest req.method targetUrl outHeaders req.body true 15000 with
+  match ← httpClientRequest req.method targetUrl outHeaders req.body true 20000 with
   | .error e =>
     return HttpResponse.xrpcError 502 "UpstreamFailure" s!"Upstream XRPC proxy error: {e}"
   | .ok upResp =>

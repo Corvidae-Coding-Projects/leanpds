@@ -224,4 +224,43 @@ def buildDidDocument
     ])
   ]
 
+/-- Sign a custom user-specified `plc_operation` (used by `com.atproto.identity.signPlcOperation`
+    for outgoing account migrations, rotation key updates, and custom DID credentials). -/
+def signCustomPlcOperation
+    (did : String)
+    (rotationKey : KeyPair)
+    (rotationKeysJson : Lean.Json)
+    (alsoKnownAsJson : Lean.Json)
+    (verificationMethodsJson : Lean.Json)
+    (servicesJson : Lean.Json)
+    (prevOpCid : Option CID) : Except String SignedPlcOp := do
+  let prevJson : Lean.Json := match prevOpCid with
+    | some c => .str c.toString
+    | none   => .null
+  let unsignedJson := Lean.Json.mkObj [
+    ("type", .str "plc_operation"),
+    ("rotationKeys", rotationKeysJson),
+    ("verificationMethods", verificationMethodsJson),
+    ("alsoKnownAs", alsoKnownAsJson),
+    ("services", servicesJson),
+    ("prev", prevJson)
+  ]
+  let unsignedCbor ← CborVal.fromJson unsignedJson
+  let unsignedBytes := DagCbor.encode unsignedCbor
+  let sig64 := ecdsaSignMsg rotationKey unsignedBytes
+  let sigStr := base64UrlEncode sig64
+  let signedJson := Lean.Json.mkObj [
+    ("type", .str "plc_operation"),
+    ("rotationKeys", rotationKeysJson),
+    ("verificationMethods", verificationMethodsJson),
+    ("alsoKnownAs", alsoKnownAsJson),
+    ("services", servicesJson),
+    ("prev", prevJson),
+    ("sig", .str sigStr)
+  ]
+  let signedCbor ← CborVal.fromJson signedJson
+  let signedBytes := DagCbor.encode signedCbor
+  let opCid := CID.forDagCbor signedBytes
+  return { did := did, opCid := opCid, cborBytes := signedBytes, json := signedJson }
+
 end LeanPDS.ATProto

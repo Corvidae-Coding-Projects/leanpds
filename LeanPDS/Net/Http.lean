@@ -17,11 +17,36 @@ structure HttpRequest where
   headers     : List (String × String) -- keys stored lowercase
   body        : ByteArray
   peerIp      : String := ""
+  httpVersion : String := "HTTP/1.1"
   deriving Inhabited
 
 def HttpRequest.header? (req : HttpRequest) (name : String) : Option String :=
   let key := name.toLower
   (req.headers.find? (fun (k, _) => k == key)).map (·.2)
+
+def HttpRequest.wantsKeepAlive (req : HttpRequest) : Bool :=
+  let conn := ((req.header? "connection").getD "").toLower
+  if (conn.splitOn "close").length > 1 then false
+  else if req.httpVersion == "HTTP/1.0" then (conn.splitOn "keep-alive").length > 1
+  else true
+
+def HttpRequest.effectiveClientIp (req : HttpRequest) (trustProxy : Bool) : String :=
+  let isLoopbackPeer :=
+    req.peerIp == "127.0.0.1" || req.peerIp == "::1" || req.peerIp.isEmpty
+  if trustProxy || isLoopbackPeer then
+    if let some cf := req.header? "cf-connecting-ip" then
+      let trimmed := cf.trimAscii.toString
+      if !trimmed.isEmpty then trimmed else req.peerIp
+    else if let some xff := req.header? "x-forwarded-for" then
+      let first := ((xff.splitOn ",").headD "").trimAscii.toString
+      if !first.isEmpty then first else req.peerIp
+    else if let some xri := req.header? "x-real-ip" then
+      let trimmed := xri.trimAscii.toString
+      if !trimmed.isEmpty then trimmed else req.peerIp
+    else
+      req.peerIp
+  else
+    req.peerIp
 
 def HttpRequest.query? (req : HttpRequest) (name : String) : Option String :=
   (req.queryParams.find? (fun (k, _) => k == name)).map (·.2)
@@ -46,12 +71,15 @@ structure HttpResponse where
   deriving Inhabited
 
 def statusReason : Nat → String
+  | 100 => "Continue"
   | 101 => "Switching Protocols"
   | 200 => "OK"
   | 201 => "Created"
   | 204 => "No Content"
+  | 206 => "Partial Content"
   | 302 => "Found"
   | 303 => "See Other"
+  | 304 => "Not Modified"
   | 400 => "Bad Request"
   | 401 => "Unauthorized"
   | 403 => "Forbidden"
@@ -59,17 +87,19 @@ def statusReason : Nat → String
   | 405 => "Method Not Allowed"
   | 409 => "Conflict"
   | 413 => "Payload Too Large"
+  | 416 => "Range Not Satisfiable"
   | 429 => "Too Many Requests"
   | 500 => "Internal Server Error"
   | 501 => "Not Implemented"
   | 502 => "Bad Gateway"
+  | 503 => "Service Unavailable"
   | _   => "OK"
 
 def defaultCorsHeaders : List (String × String) := [
   ("Access-Control-Allow-Origin", "*"),
   ("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, HEAD"),
-  ("Access-Control-Allow-Headers", "Content-Type, Authorization, DPoP, atproto-proxy, atproto-accept-labelers, If-Match"),
-  ("Access-Control-Expose-Headers", "DPoP-Nonce, WWW-Authenticate, Content-Type, Atproto-Repo-Rev, Atproto-Content-Labelers"),
+  ("Access-Control-Allow-Headers", "Content-Type, Authorization, DPoP, atproto-proxy, atproto-accept-labelers, If-Match, If-None-Match, Range"),
+  ("Access-Control-Expose-Headers", "DPoP-Nonce, WWW-Authenticate, Content-Type, Content-Length, Content-Range, Accept-Ranges, ETag, Atproto-Repo-Rev, Atproto-Content-Labelers, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, Retry-After"),
   ("Access-Control-Max-Age", "86400")
 ]
 
@@ -77,6 +107,9 @@ def HttpResponse.withHeader (resp : HttpResponse) (k v : String) : HttpResponse 
   let kl := k.toLower
   let filtered := resp.headers.filter (fun (ek, _) => ek.toLower != kl)
   { resp with headers := filtered ++ [(k, v)] }
+
+def HttpResponse.withHeaders (resp : HttpResponse) (kvs : List (String × String)) : HttpResponse :=
+  kvs.foldl (fun acc (k, v) => acc.withHeader k v) resp
 
 def HttpResponse.json (status : Nat) (j : Lean.Json) (extraHeaders : List (String × String) := []) : HttpResponse :=
   let body := j.compress.toUTF8
@@ -99,11 +132,12 @@ def HttpResponse.bytes (status : Nat) (contentType : String) (body : ByteArray)
     headers := [("Content-Type", contentType)] ++ extraHeaders
     body := body }
 
-def HttpResponse.car (carBytes : ByteArray) (filename : Option String := none) : HttpResponse :=
-  let extra := match filename with
+def HttpResponse.car (carBytes : ByteArray) (filename : Option String := none)
+    (extraHeaders : List (String × String) := []) : HttpResponse :=
+  let disp := match filename with
     | some fn => [("Content-Disposition", s!"attachment; filename=\"{fn}\"")]
     | none => []
-  HttpResponse.bytes 200 "application/vnd.ipld.car" carBytes extra
+  HttpResponse.bytes 200 "application/vnd.ipld.car" carBytes (disp ++ extraHeaders)
 
 def HttpResponse.text (status : Nat) (s : String) (contentType : String := "text/plain; charset=utf-8") : HttpResponse :=
   HttpResponse.bytes status contentType s.toUTF8
@@ -117,22 +151,71 @@ def HttpResponse.redirect (location : String) (status : Nat := 303) : HttpRespon
     headers := [("Location", location)]
     body := ByteArray.empty }
 
-def HttpResponse.serialize (resp : HttpResponse) (includeCors : Bool := true) : ByteArray := Id.run do
+def HttpResponse.serializeForRequest
+    (resp : HttpResponse)
+    (isHead : Bool := false)
+    (keepAlive : Bool := false)
+    (includeCors : Bool := true) : ByteArray := Id.run do
   let mut hdrs := resp.headers
   if includeCors then
     for (ck, cv) in defaultCorsHeaders do
       if !hdrs.any (fun (ek, _) => ek.toLower == ck.toLower) then
         hdrs := hdrs ++ [(ck, cv)]
-  if !hdrs.any (fun (ek, _) => ek.toLower == "content-length") then
+  if !hdrs.any (fun (ek, _) => ek.toLower == "x-content-type-options") then
+    hdrs := hdrs ++ [("X-Content-Type-Options", "nosniff")]
+  if resp.status != 204 && resp.status != 304 && !hdrs.any (fun (ek, _) => ek.toLower == "content-length") then
     hdrs := hdrs ++ [("Content-Length", toString resp.body.size)]
   if !hdrs.any (fun (ek, _) => ek.toLower == "connection") then
-    hdrs := hdrs ++ [("Connection", "close")]
+    if keepAlive then
+      hdrs := hdrs ++ [("Connection", "keep-alive"), ("Keep-Alive", "timeout=25, max=1000")]
+    else
+      hdrs := hdrs ++ [("Connection", "close")]
 
   let mut headStr := s!"HTTP/1.1 {resp.status} {resp.statusText}\r\n"
   for (k, v) in hdrs do
     headStr := headStr ++ s!"{k}: {v}\r\n"
   headStr := headStr ++ "\r\n"
-  return headStr.toUTF8 ++ resp.body
+  if isHead || resp.status == 204 || resp.status == 304 then
+    return headStr.toUTF8
+  else
+    return headStr.toUTF8 ++ resp.body
+
+def HttpResponse.serialize (resp : HttpResponse) (includeCors : Bool := true) : ByteArray :=
+  resp.serializeForRequest false false includeCors
+
+/-! ## RFC 9110 Single Byte-Range Parser (`Range: bytes=start-end`) -/
+
+/-- Parse `Range: bytes=...` against `totalSize`.
+    - `none` -> not a valid single byte-range header (serve full `200 OK`)
+    - `some none` -> unsatisfiable range (`416 Range Not Satisfiable`)
+    - `some (some (lo, hi))` -> inclusive byte range `[lo, hi]` with `lo <= hi < totalSize`. -/
+def parseSingleByteRange (rangeHdr : String) (totalSize : Nat) : Option (Option (Nat × Nat)) := do
+  let s := rangeHdr.trimAscii.toString
+  if !s.startsWith "bytes=" then none
+  let spec := (s.drop 6).trimAscii.toString
+  -- Multi-range requests fall back to full 200 OK per RFC 9110 §14.2
+  if (spec.splitOn ",").length != 1 then none
+  if totalSize == 0 then return none
+  match spec.splitOn "-" with
+  | [loStr, hiStr] =>
+    let loClean := loStr.trimAscii.toString
+    let hiClean := hiStr.trimAscii.toString
+    if loClean.isEmpty then
+      -- Suffix range `bytes=-N`
+      let suffixLen ← hiClean.toNat?
+      if suffixLen == 0 then return none
+      let start := if suffixLen >= totalSize then 0 else totalSize - suffixLen
+      return some (start, totalSize - 1)
+    else
+      let lo ← loClean.toNat?
+      if lo >= totalSize then return none
+      if hiClean.isEmpty then
+        return some (lo, totalSize - 1)
+      else
+        let hiRaw ← hiClean.toNat?
+        if hiRaw < lo then return none
+        return some (lo, Nat.min hiRaw (totalSize - 1))
+  | _ => none
 
 /-! ## Pure Lean HTTP/1.1 Header & Chunked-Body Parser -/
 
@@ -165,8 +248,10 @@ private def parseHexNat (s : String) : Option Nat := do
     acc := acc * 16 + d
   some acc
 
-/-- Decode an HTTP/1.1 `Transfer-Encoding: chunked` body buffer if complete, returning `some decodedBytes`. -/
-def decodeChunkedBody (ba : ByteArray) : Option ByteArray := do
+/-- Decode an HTTP/1.1 `Transfer-Encoding: chunked` body buffer if complete,
+    returning `some (decodedBytes, consumedEndOffset)` so pipelined bytes after the
+    terminating trailer `\r\n` are preserved. -/
+def decodeChunkedBodyWithEnd (ba : ByteArray) : Option (ByteArray × Nat) := do
   let mut cur := 0
   let mut out := ByteArray.empty
   while cur < ba.size do
@@ -175,12 +260,22 @@ def decodeChunkedBody (ba : ByteArray) : Option ByteArray := do
     let chunkLen ← parseHexNat lineStr
     let dataStart := lineEnd + 2
     if chunkLen == 0 then
-      return out
+      -- Consume optional trailer lines until blank `\r\n`
+      let mut tcur := dataStart
+      while tcur < ba.size do
+        let tEnd ← findCrlf ba tcur
+        if tEnd == tcur then
+          return (out, tEnd + 2)
+        tcur := tEnd + 2
+      none
     if dataStart + chunkLen + 2 > ba.size then
       none
     out := out ++ ba.extract dataStart (dataStart + chunkLen)
     cur := dataStart + chunkLen + 2
   none
+
+def decodeChunkedBody (ba : ByteArray) : Option ByteArray :=
+  (decodeChunkedBodyWithEnd ba).map (·.1)
 
 private def parseHeaderBlock (hdrBytes : ByteArray) :
     Except String (String × List (String × String)) := do
@@ -199,19 +294,28 @@ private def parseHeaderBlock (hdrBytes : ByteArray) :
           headers := headers ++ [(k.trimAscii.toString.toLower, val)]
     return (firstLine, headers)
 
-/-- Read and parse a complete HTTP/1.1 request from socket `fd` (supports up to 64 MiB binary/CAR/blob uploads). -/
-def readHttpRequest (fd : UInt32) (peerIp : String := "") (maxBodyBytes : Nat := 64 * 1024 * 1024) :
-    IO (Option HttpRequest) := do
-  let mut buf := ByteArray.emptyWithCapacity 8192
-  let mut hdrEndOpt : Option Nat := none
+/-- Read and parse a complete HTTP/1.1 request from socket `fd` with a persistent connection buffer,
+    preserving any pipelined bytes for subsequent keep-alive requests and supporting `Expect: 100-continue`. -/
+def readHttpRequestBuffered
+    (fd : UInt32)
+    (leftover : ByteArray := ByteArray.empty)
+    (peerIp : String := "")
+    (idleTimeoutMs : UInt32 := 15000)
+    (maxBodyBytes : Nat := 64 * 1024 * 1024) :
+    IO (Option (HttpRequest × ByteArray)) := do
+  let mut buf := leftover
+  let mut hdrEndOpt : Option Nat := findHeaderEnd buf
   while hdrEndOpt.isNone do
     if buf.size > 65536 then
       throw (IO.userError "HTTP request headers exceed 64 KiB")
-    let (status, chunk) ← tcpRecv fd 16384 10000
+    let waitMs : UInt32 := if buf.isEmpty then idleTimeoutMs else 10000
+    let (status, chunk) ← tcpRecv fd 16384 waitMs
     if status == 1 then
-      return none
+      if buf.isEmpty then return none
+      else throw (IO.userError "HTTP request header read timed out")
     if chunk.isEmpty then
-      return none
+      if buf.isEmpty then return none
+      else throw (IO.userError "Unexpected EOF in HTTP request headers")
     buf := buf ++ chunk
     hdrEndOpt := findHeaderEnd buf
 
@@ -225,9 +329,10 @@ def readHttpRequest (fd : UInt32) (peerIp : String := "") (maxBodyBytes : Nat :=
     | .error e => throw (IO.userError e)
 
   let parts := reqLine.splitOn " "
-  let (method, rawTarget) ←
+  let (method, rawTarget, httpVer) ←
     match parts with
-    | m :: t :: _ => pure (m.toUpper, t)
+    | [m, t] => pure (m.toUpper, t, "HTTP/1.0")
+    | m :: t :: v :: _ => pure (m.toUpper, t, v.trimAscii.toString.toUpper)
     | _ => throw (IO.userError s!"malformed HTTP request line: '{reqLine}'")
 
   let isChunked :=
@@ -243,28 +348,36 @@ def readHttpRequest (fd : UInt32) (peerIp : String := "") (maxBodyBytes : Nat :=
   if contentLen > maxBodyBytes then
     throw (IO.userError "PayloadTooLarge")
 
-  let finalBody ←
+  -- Honor RFC 9110 Expect: 100-continue before reading large upload bodies
+  if let some (_, expVal) := headers.find? (fun (k, _) => k == "expect") then
+    if expVal.trimAscii.toString.toLower == "100-continue" then
+      tcpSendAll fd "HTTP/1.1 100 Continue\r\n\r\n".toUTF8
+
+  let (finalBody, nextLeftover) ←
     if isChunked then
-      let mut decoded : Option ByteArray := decodeChunkedBody bodyBuf
+      let mut decoded : Option (ByteArray × Nat) := decodeChunkedBodyWithEnd bodyBuf
       while decoded.isNone do
-        if bodyBuf.size > maxBodyBytes then
+        if bodyBuf.size > maxBodyBytes + 65536 then
           throw (IO.userError "PayloadTooLarge")
-        let (st, chunk) ← tcpRecv fd 32768 15000
+        let (st, chunk) ← tcpRecv fd 65536 15000
         if st == 1 || chunk.isEmpty then
-          break
+          throw (IO.userError "Incomplete chunked HTTP request body")
         bodyBuf := bodyBuf ++ chunk
-        decoded := decodeChunkedBody bodyBuf
-      pure (decoded.getD bodyBuf)
+        decoded := decodeChunkedBodyWithEnd bodyBuf
+      let (decBytes, endOff) := decoded.getD (bodyBuf, bodyBuf.size)
+      if decBytes.size > maxBodyBytes then
+        throw (IO.userError "PayloadTooLarge")
+      pure (decBytes, bodyBuf.extract endOff bodyBuf.size)
     else if contentLen > 0 then
       while bodyBuf.size < contentLen do
         let rem := Nat.min 65536 (contentLen - bodyBuf.size)
         let (st, chunk) ← tcpRecv fd rem.toUInt32 15000
         if st == 1 || chunk.isEmpty then
-          break
+          throw (IO.userError "Incomplete HTTP request body")
         bodyBuf := bodyBuf ++ chunk
-      pure (bodyBuf.extract 0 (Nat.min bodyBuf.size contentLen))
+      pure (bodyBuf.extract 0 contentLen, bodyBuf.extract contentLen bodyBuf.size)
     else
-      pure ByteArray.empty
+      pure (ByteArray.empty, bodyBuf)
 
   let (path, qs) :=
     match rawTarget.splitOn "?" with
@@ -272,7 +385,7 @@ def readHttpRequest (fd : UInt32) (peerIp : String := "") (maxBodyBytes : Nat :=
     | [p] => (p, "")
     | p :: qrest => (p, "?".intercalate qrest)
 
-  return some {
+  let req : HttpRequest := {
     method := method
     rawTarget := rawTarget
     path := path
@@ -281,7 +394,14 @@ def readHttpRequest (fd : UInt32) (peerIp : String := "") (maxBodyBytes : Nat :=
     headers := headers
     body := finalBody
     peerIp := peerIp
+    httpVersion := httpVer
   }
+  return some (req, nextLeftover)
+
+/-- Backwards-compatible single-request reader wrapper. -/
+def readHttpRequest (fd : UInt32) (peerIp : String := "") (maxBodyBytes : Nat := 64 * 1024 * 1024) :
+    IO (Option HttpRequest) := do
+  return (← readHttpRequestBuffered fd ByteArray.empty peerIp 10000 maxBodyBytes).map (·.1)
 
 /-! ## Pure Lean RFC 6455 WebSocket Handshake & Framing (for `subscribeRepos` Firehose) -/
 
@@ -321,6 +441,12 @@ def encodeWsFrame (opcode : UInt8) (payload : ByteArray) : ByteArray :=
 
 def sendWsBinaryFrame (fd : UInt32) (payload : ByteArray) : IO Unit :=
   tcpSendAll fd (encodeWsFrame 0x02 payload)
+
+/-- Send an RFC 6455 Close frame with status code (e.g. `1000` Normal, `1001` Going Away). -/
+def sendWsCloseFrame (fd : UInt32) (code : UInt16 := 1000) : IO Unit := do
+  let payload := pushU16BE ByteArray.empty code
+  let _ ← (tcpSendAll fd (encodeWsFrame 0x08 payload)).toBaseIO
+  pure ()
 
 /-- Non-blocking / short-timeout WebSocket incoming frame check (handles Ping->Pong and Close/EOF).
     Returns `false` if the client closed or disconnected, `true` if connection remains alive. -/
@@ -366,17 +492,15 @@ def pumpWsControl (fd : UInt32) (timeoutMs : UInt32 := 50) : IO Bool := do
         return out
     else payload
   if opcode == 0x08 then
-    -- Close frame
     let _ ← (tcpSendAll fd (encodeWsFrame 0x08 ByteArray.empty) |>.toBaseIO)
     return false
   else if opcode == 0x09 then
-    -- Respond to Ping with Pong carrying identical payload
     tcpSendAll fd (encodeWsFrame 0x0A unmasked)
     return true
   else
     return true
 
-/-! ## Pure Lean Outbound HTTP/HTTPS Client (for AppView Proxy, `plc.directory`, `did:web`, Relays) -/
+/-! ## Pure Lean Outbound HTTP/HTTPS Client (Uses Pooled Keep-Alive TLS/TCP Sockets) -/
 
 structure ParsedUrl where
   useTls : Bool
@@ -436,7 +560,7 @@ def parseRawHttpResponse (raw : ByteArray) : Except String HttpResponse := do
     body := body
   }
 
-/-- Execute an outbound HTTP/1.1 or HTTPS request via `netExchange` and parse the response in Pure Lean. -/
+/-- Execute an outbound HTTP/1.1 or HTTPS request via `netExchange` (using pooled keep-alive TLS sockets). -/
 def httpClientRequest
     (method : String)
     (url : String)
@@ -450,12 +574,15 @@ def httpClientRequest
     let hostHdr :=
       if (u.useTls && u.port == 443) || (!u.useTls && u.port == 80) then u.host
       else s!"{u.host}:{u.port}"
-    let mut reqStr := s!"{method.toUpper} {u.target} HTTP/1.1\r\nHost: {hostHdr}\r\nUser-Agent: leanpds/0.1\r\nConnection: close\r\n"
+    let connHdr :=
+      match headers.find? (fun (k, _) => k.toLower == "connection") with
+      | some (_, cv) => cv
+      | none => "keep-alive"
+    let mut reqStr := s!"{method.toUpper} {u.target} HTTP/1.1\r\nHost: {hostHdr}\r\nUser-Agent: leanpds/0.2\r\nConnection: {connHdr}\r\n"
     for (k, v) in headers do
       let kl := k.toLower
       if kl != "host" && kl != "connection" && kl != "content-length" && kl != "accept-encoding" then
         reqStr := reqStr ++ s!"{k}: {v}\r\n"
-    -- Request uncompressed body so pure-Lean response parser doesn't receive gzip
     reqStr := reqStr ++ "Accept-Encoding: identity\r\n"
     if !body.isEmpty || method.toUpper == "POST" || method.toUpper == "PUT" then
       reqStr := reqStr ++ s!"Content-Length: {body.size}\r\n"

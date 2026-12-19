@@ -40,3 +40,5 @@ jobs:
           python3 repros/repro_002_concurrent_writes_persistence_race.py
           python3 repros/repro_003_oauth_dpop_htu_validation.py
           python3 repros/repro_004_federated_service_auth_jwt.py
+          python3 repros/repro_005_sigterm_idle_keepalive_drain.py
+          python3 scripts/first_party_parity_and_load_suite.py
